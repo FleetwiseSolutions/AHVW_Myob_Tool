@@ -199,7 +199,7 @@ const JobDetails: React.FC = () => {
   const busy = loadingAction !== null;
 
   // Creates the invoice in MYOB (optionally emailing it) and marks the job.
-  const submitInvoice = async (sendEmail: boolean) => {
+  const submitInvoice = async (sendEmail: boolean, sendPdfEmail = false) => {
     setLoadingAction(sendPdfEmail ? "pdf" : sendEmail ? "email" : "create");
     setFeedback(null);
 
