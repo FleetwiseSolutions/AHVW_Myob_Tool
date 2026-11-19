@@ -131,7 +131,7 @@ const JobDetails: React.FC = () => {
   const { selectedJob } = useSelector((state: RootState) => state.jobs);
   const dispatch = useDispatch<AppDispatch>();
   const { status, error } = useSelector((state: RootState) => state.jobs);
-  const [loadingAction, setLoadingAction] = useState<"create" | "email" | null>(
+  const [loadingAction, setLoadingAction] = useState<"create" | "email" | "pdf" | null>(
     null
   );
   const [feedback, setFeedback] = useState<Feedback | null>(null);
@@ -200,7 +200,7 @@ const JobDetails: React.FC = () => {
 
   // Creates the invoice in MYOB (optionally emailing it) and marks the job.
   const submitInvoice = async (sendEmail: boolean) => {
-    setLoadingAction(sendEmail ? "email" : "create");
+    setLoadingAction(sendPdfEmail ? "pdf" : sendEmail ? "email" : "create");
     setFeedback(null);
 
     try {
@@ -234,6 +234,7 @@ const JobDetails: React.FC = () => {
           customerComments: selectedJob.inspectionComments,
           invoiceComment: resolveComment(commentId, customComment),
           sendEmail,
+          sendPdfEmail,
         }),
       });
 
@@ -254,7 +255,7 @@ const JobDetails: React.FC = () => {
           kind: "warning",
           text: `Invoice ${data.invoiceNumber} was created in MYOB, but the job could not be marked as invoiced. Don't create it again — update the job manually.`,
         });
-      } else if (sendEmail && data.emailSent === false) {
+      } else if ((sendEmail || sendPdfEmail) && data.emailSent === false) {
         setFeedback({
           kind: "warning",
           text: `Invoice ${data.invoiceNumber} was created, but the email failed to send. You can send it from MYOB.`,
@@ -263,7 +264,11 @@ const JobDetails: React.FC = () => {
         setFeedback({
           kind: "success",
           text: `Invoice ${data.invoiceNumber} created${
-            sendEmail ? " and emailed" : ""
+            sendPdfEmail
+              ? " and emailed with PDF"
+              : sendEmail
+              ? " and emailed"
+              : ""
           }.`,
         });
       }
@@ -449,6 +454,17 @@ const JobDetails: React.FC = () => {
             {loadingAction === "create"
               ? "Creating…"
               : "Create invoice (no email)"}
+          </button>
+          <button
+            type="button"
+            onClick={() => submitInvoice(false, true)}
+            disabled={busy || alreadyInvoiced}
+            className="inline-flex items-center gap-2 rounded-lg border border-indigo-300 bg-indigo-50 px-5 py-2.5 text-sm font-medium text-indigo-700 shadow-sm transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {loadingAction === "pdf" && <Spinner />}
+            {loadingAction === "pdf"
+              ? "Creating & emailing PDF…"
+              : "Create & email PDF"}
           </button>
         </div>
 

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { Part } from "@/lib/features/jobs/jobsSlice";
 import { DEFAULT_COMMENT } from "@/lib/commentPresets";
+import { fetchInvoicePdf, sendInvoicePdfEmail } from "@/lib/invoiceEmail";
 interface PartType {
   name: string;
   quantity: number;
@@ -24,6 +25,7 @@ export async function POST(req: Request) {
       customerComments,
       invoiceComment,
       sendEmail,
+      sendPdfEmail,
     } = await req.json();
 
     // Retrieve stored access token from cookies
@@ -202,7 +204,7 @@ Vehicle Type: ${jobDescription.vehicleType}
 
     const uid = location!.split("/").pop();
 
-    if (!sendEmail) {
+    if (!sendEmail || !sendPdfEmail) {
       return NextResponse.json({
         success: true,
         invoiceNumber: invoiceData.Number,
@@ -219,6 +221,32 @@ Vehicle Type: ${jobDescription.vehicleType}
     const emailUrl = `${apiBaseUrl}/${companyFileId}/Sale/Invoice/Item/${uid}/Email`;
 
     try {
+      if (sendPdfEmail) {
+        if (!uid) throw new Error("MYOB did not return an invoice UID.");
+
+        const pdf = await fetchInvoicePdf({
+          apiBaseUrl,
+          companyFileId,
+          uid,
+          accessToken,
+          clientId,
+        });
+
+        await sendInvoicePdfEmail({
+          to: customerEmail,
+          subject: `Invoice - ${invoiceData.Number}`,
+          text: "Please find attached your invoice.",
+          filename: `Invoice-${invoiceData.Number}.pdf`,
+          pdf,
+        });
+
+        return NextResponse.json({
+          success: true,
+          emailSent: true,
+          invoiceNumber: invoiceData.Number,
+        });
+      }
+      
       const emailResponse = await fetch(emailUrl, {
         method: "POST",
         headers: {
