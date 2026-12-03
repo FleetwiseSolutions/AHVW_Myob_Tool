@@ -35,7 +35,6 @@ export interface JobPart {
   partId: string;
   quantity: number;
   sellPrice: number;
-  hoursSpent: number;
   comments: string | null;
   Part: Part;
 }
@@ -129,7 +128,6 @@ export const fetchJobs = createAsyncThunk<Job[], void>(
             partId,
             quantity,
             sellPrice,
-            hoursSpent,
             comments,
             Part (
               id,

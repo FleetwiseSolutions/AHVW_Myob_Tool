@@ -356,7 +356,6 @@ const JobDetails: React.FC = () => {
                 <th className="px-3 py-3 text-right font-medium">Qty</th>
                 <th className="px-3 py-3 text-right font-medium">Price</th>
                 <th className="px-3 py-3 text-right font-medium">Line total</th>
-                <th className="px-3 py-3 text-right font-medium">Hours</th>
                 <th className="px-6 py-3 font-medium">Comments</th>
               </tr>
             </thead>
@@ -364,7 +363,7 @@ const JobDetails: React.FC = () => {
               {parts.length === 0 && (
                 <tr>
                   <td
-                    colSpan={6}
+                    colSpan={5}
                     className="px-6 py-8 text-center text-slate-400"
                   >
                     This job has no parts.
@@ -384,9 +383,6 @@ const JobDetails: React.FC = () => {
                   </td>
                   <td className="px-3 py-3 text-right tabular-nums">
                     {formatMoney(part.sellPrice * part.quantity)}
-                  </td>
-                  <td className="px-3 py-3 text-right tabular-nums">
-                    {part.hoursSpent}
                   </td>
                   <td className="px-6 py-3 text-slate-500">
                     {part.comments || "—"}
