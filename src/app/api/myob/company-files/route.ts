@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 
+import { rejected, verifiedAdmin } from "@/lib/ahvwAdmin";
 export async function GET() {
+  if (!(await verifiedAdmin())) return rejected(401,"Administrator login required");
   // ✅ Retrieve the stored access token
   const cookieStore = await cookies();
   const accessToken = cookieStore.get("myob_access_token")?.value;

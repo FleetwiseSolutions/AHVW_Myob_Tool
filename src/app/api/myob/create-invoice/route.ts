@@ -11,9 +11,19 @@ interface PartType {
   Part: Part;
 }
 
+import { rejected, sameOrigin, verifiedAdmin } from "@/lib/ahvwAdmin";
+import { preflightInvoice, completeInvoice } from "@/lib/ahvwInvoiceDb";
+import { validJobId, writesEnabled } from "@/lib/ahvwInvoicePolicy";
+export const runtime="nodejs";
 export async function POST(req: Request) {
+  if (!sameOrigin(req)) return rejected(403,"Request origin rejected");
+  if (!(await verifiedAdmin())) return rejected(401,"Administrator login required");
+  if (!writesEnabled(process.env.AHVW_MYOB_WRITE_ENABLED)) return rejected(503,"Invoice creation disabled in this development environment");
+  let attemptedInvoice: string | null = null;
+  const reply=(data:Record<string,unknown>,init?:ResponseInit)=>NextResponse.json({...data,...(!attemptedInvoice?{safeToRetry:true}:{})},init);
   try {
     const {
+      jobId,
       jobDate,
       customerName,
       vehicleRegistration,
@@ -27,6 +37,8 @@ export async function POST(req: Request) {
       sendEmail,
       sendPdfEmail,
     } = await req.json();
+    if (!validJobId(jobId)) return rejected(400,"Invalid Job identity");
+    if (!(await preflightInvoice(jobId))) return rejected(409,"Job is no longer eligible for invoicing");
 
     // Retrieve stored access token from cookies
 
@@ -35,7 +47,7 @@ export async function POST(req: Request) {
     const accessToken = cookieStore.get("myob_access_token")?.value;
 
     if (!accessToken) {
-      return NextResponse.json(
+      return reply(
         { error: "Unauthorized. Please log in first." },
         { status: 401 }
       );
@@ -62,7 +74,7 @@ export async function POST(req: Request) {
       });
 
       if (!response.ok) {
-        return NextResponse.json(
+        return reply(
           { error: "Error fetching customer contacts" },
           { status: response.status }
         );
@@ -87,7 +99,7 @@ export async function POST(req: Request) {
       }
     });
     if (!matchedCustomer) {
-      return NextResponse.json(
+      return reply(
         { error: "Customer not found" },
         { status: 404 }
       );
@@ -107,7 +119,7 @@ export async function POST(req: Request) {
     if (!taxCodesResponse.ok) {
       const errorData = await taxCodesResponse.json();
       console.error("Error fetching Tax Codes:", errorData);
-      return NextResponse.json(
+      return reply(
         { error: errorData.Message || "Error fetching taxCodes" },
         { status: taxCodesResponse.status }
       );
@@ -125,7 +137,7 @@ export async function POST(req: Request) {
     });
 
     if (!matchedTaxCode) {
-      return NextResponse.json(
+      return reply(
         { error: "Tax Code not found" },
         { status: 404 }
       );
@@ -135,7 +147,7 @@ export async function POST(req: Request) {
       Type: "Header",
       Description: `Vehicle Registration: ${jobDescription.registration}
 Fleet No: ${jobDescription.fleetNo || "N/A"}
-Odometer: ${jobDescription.odometer}
+Odometer: ${Number(jobDescription.odometer) === 1 ? "N/A" : jobDescription.odometer}
 Vehicle Type: ${jobDescription.vehicleType}
       `,
     };
@@ -181,6 +193,9 @@ Vehicle Type: ${jobDescription.vehicleType}
         typeof invoiceComment === "string" ? invoiceComment : DEFAULT_COMMENT,
     };
 
+    // Recheck immediately before the external accounting write.
+    if (!(await preflightInvoice(jobId))) return rejected(409,"Job changed before invoice creation");
+    attemptedInvoice=invoiceData.Number;
     const response = await fetch(
       `${apiBaseUrl}/${companyFileId}/Sale/Invoice/Item`,
       {
@@ -196,18 +211,31 @@ Vehicle Type: ${jobDescription.vehicleType}
     );
 
     if (!response.ok) {
-      const errorData = await response.json();
-      return NextResponse.json({ error: errorData.Message }, { status: 400 });
+      return reply({ error: "MYOB invoice outcome requires review. Do not create again until checked in MYOB.", invoiceNumber: attemptedInvoice, reviewRequired:true }, {status:502});
     }
 
     const location = response.headers.get("location");
-
-    const uid = location!.split("/").pop();
+    const uid = location?.split("/").pop();
+    // Confirm the accounting record using the returned UID before updating Supabase.
+    let jobSaved=false;
+    try {
+      if (uid && /^[a-zA-Z0-9-]+$/.test(uid)) {
+        const check=await fetch(
+          `${apiBaseUrl}/${companyFileId}/Sale/Invoice/Item/${uid}`,
+          { headers: { Authorization: `Bearer ${accessToken}`, "x-myobapi-key":clientId, "x-myobapi-version":"v2", "Content-Type":"application/json" }, cache:"no-store" }
+        );
+        if(check.ok && (await check.json()).Number===invoiceData.Number) {
+          jobSaved=await completeInvoice(jobId,invoiceData.Number);
+        }
+      }
+    } catch { /* MYOB accepted the invoice; never repeat creation on save failure. */ }
+    if(!jobSaved) return reply({success:true,invoiceNumber:invoiceData.Number,jobSaved:false,reviewRequired:true});
 
     if (!sendEmail || !sendPdfEmail) {
-      return NextResponse.json({
+      return reply({
         success: true,
         invoiceNumber: invoiceData.Number,
+          jobSaved: true,
       });
     }
 
@@ -240,10 +268,11 @@ Vehicle Type: ${jobDescription.vehicleType}
           pdf,
         });
 
-        return NextResponse.json({
+        return reply({
           success: true,
           emailSent: true,
           invoiceNumber: invoiceData.Number,
+          jobSaved: true,
         });
       }
       
@@ -270,24 +299,24 @@ Vehicle Type: ${jobDescription.vehicleType}
         );
       }
 
-      return NextResponse.json({
+      return reply({
         success: true,
         emailSent: true,
         invoiceNumber: invoiceData.Number,
+          jobSaved: true,
       });
     } catch (emailError) {
       console.error("Error sending invoice email:", emailError);
-      return NextResponse.json({
+      return reply({
         success: true,
         emailSent: false,
         invoiceNumber: invoiceData.Number,
+          jobSaved: true,
       });
     }
-  } catch (error) {
-    console.error("Invoice Error:", error);
-    return NextResponse.json(
-      { error: "Internal Server Error" },
-      { status: 500 }
-    );
+  } catch {
+    if (attemptedInvoice) return reply({error:"Invoice outcome requires review. Check MYOB before any retry.",invoiceNumber:attemptedInvoice,reviewRequired:true},{status:502});
+    console.error("Invoice preflight failed");
+    return reply({ error: "Invoice preflight failed; no MYOB invoice request sent" }, { status: 503 });
   }
 }

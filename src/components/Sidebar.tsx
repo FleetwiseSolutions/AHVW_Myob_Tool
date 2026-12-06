@@ -10,6 +10,7 @@ import {
 } from "@/lib/features/jobs/jobsSlice";
 import { formatDate } from "@/lib/format";
 import StatusBadge from "./StatusBadge";
+import AHVWAdminLogout from "./AHVWAdminLogout";
 
 const Sidebar: React.FC = () => {
   const dispatch = useDispatch<AppDispatch>();
@@ -86,6 +87,7 @@ const Sidebar: React.FC = () => {
         >
           Refresh MYOB login
         </button>
+        <AHVWAdminLogout />
 
         <div className="relative mt-3">
           <svg

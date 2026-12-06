@@ -2,8 +2,14 @@ import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { Buffer } from "buffer";
 
+import { rejected, verifiedAdmin } from "@/lib/ahvwAdmin";
 export async function GET(req: Request) {
+  if (!(await verifiedAdmin())) return rejected(401,"Administrator login required");
   const url = new URL(req.url);
+  const stateStore=await cookies();
+  const expected=stateStore.get("ahvw_myob_state")?.value;
+  stateStore.delete("ahvw_myob_state");
+  if(!expected || url.searchParams.get("state")!==expected) return rejected(403,"MYOB login state rejected; restart MYOB login");
   const code = url.searchParams.get("code");
 
   if (!code) {

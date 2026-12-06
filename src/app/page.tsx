@@ -1,7 +1,11 @@
 import Sidebar from "../components/Sidebar";
 import JobDetails from "../components/JobDetails";
 
-export default function Home() {
+import AHVWAdminLogin from "@/components/AHVWAdminLogin";
+import { verifiedAdmin } from "@/lib/ahvwAdmin";
+export const dynamic = "force-dynamic";
+export default async function Home() {
+  if (!(await verifiedAdmin())) return <AHVWAdminLogin />;
   return (
     <div className="flex h-screen overflow-hidden">
       <Sidebar />

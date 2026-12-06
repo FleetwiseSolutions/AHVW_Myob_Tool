@@ -1,5 +1,4 @@
 import { createSlice, createAsyncThunk, PayloadAction } from "@reduxjs/toolkit";
-import { supabase } from "@/lib/supabaseClient";
 
 export interface Customer {
   id: string;
@@ -94,95 +93,10 @@ const initialState: JobState = {
 export const fetchJobs = createAsyncThunk<Job[], void>(
   "jobs/fetchJobs",
   async () => {
-    let allJobs: Job[] = [];
-    let start = 0;
-    const pageSize = 1000;
-    let moreDataAvailable = true;
-
-    while (moreDataAvailable) {
-      const { data, error } = await supabase
-        .from("Job")
-        .select(`
-          *,
-          Customer (
-            id,
-            name,
-            email,
-            phone,
-            jobDueDateType,
-            balanceDueDate
-          ),
-          Vehicle (
-            id,
-            registration,
-            vin,
-            make,
-            model,
-            year,
-            type,
-            fleetNo
-          ),
-          JobPart (
-            id,
-            jobId,
-            partId,
-            quantity,
-            sellPrice,
-            comments,
-            Part (
-              id,
-              manufacturingPartNumber,
-              myobAccountUID,
-              description,
-              invoiceDisplay
-            )
-          )
-        `)
-        .in("status", ["COMPLETED", "CASH"])
-        .range(start, start + pageSize - 1);
-
-      if (error) {
-        throw error;
-      }
-
-      if (!data || data.length === 0) {
-        moreDataAvailable = false;
-      } else {
-        allJobs = allJobs.concat(data as Job[]);
-        start += pageSize;
-
-        // If fewer than pageSize rows were returned, we've reached
-        // the end and don't need another request.
-        if (data.length < pageSize) {
-          moreDataAvailable = false;
-        }
-      }
-    }
-
-    return allJobs;
-  }
-);
-
-const updateJobInvoiceId = createAsyncThunk<Job, Job>(
-  "jobs/updateJobInvoiceId",
-  async (job: Job, { rejectWithValue }) => {
-    const { data, error } = await supabase
-      .from("Job")
-      .update({
-        invoiceId: job.invoiceId,
-        status: "INVOICED",
-      })
-      .eq("id", job.id)
-      .select()
-      .single();
-
-    if (error || !data) {
-      return rejectWithValue(
-        error?.message || "Failed to update job invoice ID"
-      );
-    }
-
-    return data as Job;
+    const response = await fetch("/api/admin/jobs", { cache: "no-store" });
+    const data = await response.json();
+    if (!response.ok || !Array.isArray(data)) throw new Error(data?.error || "Failed to fetch jobs");
+    return data as Job[];
   }
 );
 
@@ -192,6 +106,12 @@ const jobSlice = createSlice({
   reducers: {
     setSelectedJob: (state, action: PayloadAction<Job | null>) => {
       state.selectedJob = action.payload;
+    },
+    markInvoiceSaved: (state, action: PayloadAction<{id:string; invoiceId:string}>) => {
+      const {id,invoiceId}=action.payload;
+      const index=state.jobs.findIndex(job=>job.id===id);
+      if(index!==-1) state.jobs[index]={...state.jobs[index],invoiceId,status:"INVOICED"};
+      if(state.selectedJob?.id===id) state.selectedJob={...state.selectedJob,invoiceId,status:"INVOICED"};
     },
   },
   extraReducers: (builder) => {
@@ -207,23 +127,9 @@ const jobSlice = createSlice({
       .addCase(fetchJobs.rejected, (state, action) => {
         state.status = "failed";
         state.error = action.error.message || "Failed to fetch jobs";
-      })
-      .addCase(updateJobInvoiceId.fulfilled, (state, action) => {
-        const index = state.jobs.findIndex(
-          (job) => job.id === action.payload.id
-        );
-        
-        if (index !== -1) {
-          state.jobs[index] = { ...state.jobs[index], ...action.payload };
-        }
-
-        if (state.selectedJob?.id === action.payload.id) {
-          state.selectedJob = { ...state.selectedJob, ...action.payload };
-        }
       });
   },
 });
 
-export const { setSelectedJob } = jobSlice.actions;
-export { updateJobInvoiceId };
+export const { setSelectedJob, markInvoiceSaved } = jobSlice.actions;
 export default jobSlice.reducer;

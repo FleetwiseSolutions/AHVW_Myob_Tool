@@ -2,11 +2,10 @@
 
 import {
   fetchJobs,
-  Job,
-  updateJobInvoiceId,
+  markInvoiceSaved,
 } from "@/lib/features/jobs/jobsSlice";
 import { AppDispatch, RootState } from "@/lib/store";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useSelector, useDispatch } from "react-redux";
 import CommentPicker from "./CommentPicker";
 import StatusBadge from "./StatusBadge";
@@ -137,6 +136,15 @@ const JobDetails: React.FC = () => {
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [commentId, setCommentId] = useState<string>(COMMENT_PRESETS[0].id);
   const [customComment, setCustomComment] = useState("");
+  const [reviewJobs, setReviewJobs] = useState<Record<string,string>>({});
+  const reviewRef=useRef<Record<string,string>>({});
+  const requestBusy=useRef(false);
+  useEffect(()=>{
+    try { const saved=JSON.parse(sessionStorage.getItem("ahvw.invoice.review")||"{}"); if(saved && typeof saved==="object" && !Array.isArray(saved)) { reviewRef.current=saved; setReviewJobs(saved); } } catch {}
+  },[]);
+  function review(id:string, value:string|null) {
+    const next={...reviewRef.current}; if(value===null) delete next[id]; else next[id]=value; reviewRef.current=next; try {sessionStorage.setItem("ahvw.invoice.review",JSON.stringify(next));} catch {} setReviewJobs(next);
+  }
 
   useEffect(() => {
     dispatch(fetchJobs());
@@ -147,18 +155,6 @@ const JobDetails: React.FC = () => {
   useEffect(() => {
     setFeedback(null);
   }, [selectedJobId]);
-
-  // Returns true if the job was marked as invoiced in the database.
-  const updateInvoiceId = async (job: Job, invoiceId: string) => {
-    const updatedJob = { ...job, invoiceId };
-    const resultAction = await dispatch(updateJobInvoiceId(updatedJob));
-
-    if (updateJobInvoiceId.fulfilled.match(resultAction)) {
-      return true;
-    }
-    console.error("Failed to update job:", resultAction);
-    return false;
-  };
 
   if (status === "loading") {
     return <CenteredMessage title="Loading jobs…" />;
@@ -197,9 +193,14 @@ const JobDetails: React.FC = () => {
   const alreadyInvoiced =
     !!selectedJob.invoiceId || selectedJob.status === "INVOICED";
   const busy = loadingAction !== null;
+  const reviewRequired=!!reviewJobs[selectedJob.id];
 
   // Creates the invoice in MYOB (optionally emailing it) and marks the job.
   const submitInvoice = async (sendEmail: boolean, sendPdfEmail = false) => {
+    if(requestBusy.current || busy || alreadyInvoiced || reviewRequired || reviewRef.current[selectedJob.id]) return;
+    requestBusy.current=true;
+    const jobId=selectedJob.id;
+    review(jobId,"Invoice request started. If interrupted, check MYOB before retrying.");
     setLoadingAction(sendPdfEmail ? "pdf" : sendEmail ? "email" : "create");
     setFeedback(null);
 
@@ -210,6 +211,7 @@ const JobDetails: React.FC = () => {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
+          jobId,
           customerName: selectedJob.Customer.name,
           jobDate: selectedJob.dateOut || new Date(),
           vehicleRegistration: selectedJob.Vehicle.registration,
@@ -228,7 +230,7 @@ const JobDetails: React.FC = () => {
           jobDescription: {
             registration: selectedJob.vehicleRegistration,
             fleetNo: selectedJob.Vehicle.fleetNo,
-            odometer: selectedJob.odometer || "N/A",
+            odometer: selectedJob.odometer === 1 ? "N/A" : (selectedJob.odometer || "N/A"),
             vehicleType: VehicleTypeMap(selectedJob.Vehicle.type),
           },
           customerComments: selectedJob.inspectionComments,
@@ -241,21 +243,20 @@ const JobDetails: React.FC = () => {
       const data = await response.json();
 
       if (!response.ok) {
-        setFeedback({
-          kind: "error",
-          text: `Error creating invoice: ${data.error ?? response.statusText}`,
-        });
+        if(data.safeToRetry===true) { review(jobId,null); setFeedback({kind:"error",text:data.error||"Invoice request rejected before creation"}); }
+        else { const message=`Check MYOB before retrying${data.invoiceNumber?` (invoice ${data.invoiceNumber})`:""}. ${data.error||"Outcome unknown"}`; review(jobId,message); setFeedback({kind:"warning",text:message}); }
         return;
       }
 
-      const saved = await updateInvoiceId(selectedJob, data.invoiceNumber);
-
-      if (!saved) {
-        setFeedback({
-          kind: "warning",
-          text: `Invoice ${data.invoiceNumber} was created in MYOB, but the job could not be marked as invoiced. Don't create it again — update the job manually.`,
-        });
-      } else if ((sendEmail || sendPdfEmail) && data.emailSent === false) {
+      if (data.jobSaved!==true || typeof data.invoiceNumber!=="string") {
+        const message=`Invoice ${data.invoiceNumber||"(unknown number)"} was accepted by MYOB but the Job could not be confirmed as invoiced. Do not create it again; reconcile in MYOB and AppSheet.`;
+        review(jobId,message);
+        setFeedback({kind:"warning",text:message});
+        return;
+      }
+      dispatch(markInvoiceSaved({id:jobId,invoiceId:data.invoiceNumber}));
+      review(jobId,null);
+      if ((sendEmail || sendPdfEmail) && data.emailSent === false) {
         setFeedback({
           kind: "warning",
           text: `Invoice ${data.invoiceNumber} was created, but the email failed to send. You can send it from MYOB.`,
@@ -272,14 +273,12 @@ const JobDetails: React.FC = () => {
           }.`,
         });
       }
-    } catch (err) {
-      setFeedback({
-        kind: "error",
-        text: `Failed to create invoice. ${
-          err instanceof Error ? err.message : ""
-        }`,
-      });
+    } catch {
+      const message="Invoice outcome unknown. Check MYOB before any retry.";
+      review(jobId,message);
+      setFeedback({kind:"warning",text:message});
     } finally {
+      requestBusy.current=false;
       setLoadingAction(null);
     }
   };
@@ -311,7 +310,7 @@ const JobDetails: React.FC = () => {
           <Field label="Date in">{formatDate(selectedJob.dateIn)}</Field>
           <Field label="Date out">{formatDate(selectedJob.dateOut)}</Field>
           <Field label="Odometer">
-            {selectedJob.odometer != null
+            {selectedJob.odometer === 1 ? "N/A" : selectedJob.odometer != null
               ? `${selectedJob.odometer.toLocaleString()} km`
               : ""}
           </Field>
@@ -428,11 +427,12 @@ const JobDetails: React.FC = () => {
           </p>
         )}
 
+        {reviewRequired && !alreadyInvoiced && <p role="alert" className="mt-4 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">{reviewJobs[selectedJob.id]}</p>}
         <div className="mt-6 flex flex-wrap items-center gap-3">
           <button
             type="button"
             onClick={() => submitInvoice(true)}
-            disabled={busy || alreadyInvoiced}
+            disabled={busy || alreadyInvoiced || reviewRequired}
             className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {loadingAction === "email" && <Spinner />}
@@ -443,7 +443,7 @@ const JobDetails: React.FC = () => {
           <button
             type="button"
             onClick={() => submitInvoice(false)}
-            disabled={busy || alreadyInvoiced}
+            disabled={busy || alreadyInvoiced || reviewRequired}
             className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-medium text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {loadingAction === "create" && <Spinner />}
@@ -454,7 +454,7 @@ const JobDetails: React.FC = () => {
           <button
             type="button"
             onClick={() => submitInvoice(false, true)}
-            disabled={busy || alreadyInvoiced}
+            disabled={busy || alreadyInvoiced || reviewRequired}
             className="inline-flex items-center gap-2 rounded-lg border border-indigo-300 bg-indigo-50 px-5 py-2.5 text-sm font-medium text-indigo-700 shadow-sm transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {loadingAction === "pdf" && <Spinner />}
