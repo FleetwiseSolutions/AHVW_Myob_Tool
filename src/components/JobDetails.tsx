@@ -11,38 +11,7 @@ import CommentPicker from "./CommentPicker";
 import StatusBadge from "./StatusBadge";
 import { COMMENT_PRESETS, resolveComment } from "@/lib/commentPresets";
 import { formatDate, formatMoney, round2 } from "@/lib/format";
-
-export const JobMap = (jobType: string) => {
-  switch (jobType) {
-    case "C_SERVICE":
-      return "C Service";
-    case "A_SERVICE":
-      return "A Service";
-    case "B_SERVICE":
-      return "B Service";
-    default:
-      return jobType;
-  }
-};
-
-const VehicleTypeMap = (vehicleType: string) => {
-  switch (vehicleType) {
-    case "ATAUTLINER":
-      return "A Trailer Tautliner";
-    case "BTAUTLINER":
-      return "B Trailer Tautliner";
-    case "AREFER":
-      return "A Refrigerator Trailer";
-    case "BREFER":
-      return "B Refrigerator Trailer";
-    case "TIPPER":
-      return "Tipper Trailer";
-    case "DOG":
-      return "Dog Trailer";
-    default:
-      return vehicleType;
-  }
-};
+import { JobMap, VehicleTypeMap, billingSnapshot } from "@/lib/ahvwInvoiceBilling";
 
 type Feedback = { kind: "success" | "warning" | "error"; text: string };
 
@@ -211,29 +180,7 @@ const JobDetails: React.FC = () => {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          jobId,
-          customerName: selectedJob.Customer.name,
-          jobDate: selectedJob.dateOut || new Date(),
-          vehicleRegistration: selectedJob.Vehicle.registration,
-          customerJobDueDateType: selectedJob.Customer.jobDueDateType,
-          customerBalanceDueDate: selectedJob.Customer.balanceDueDate,
-          parts: parts.map((part) => ({
-            name: part.Part.manufacturingPartNumber,
-            quantity: part.quantity,
-            price: parseFloat(part.sellPrice.toFixed(2)),
-            description: `${part.Part.invoiceDisplay} ${
-              part.comments ? ` - ${part.comments}` : ""
-            }`,
-            Part: part.Part,
-          })),
-          jobType: JobMap(selectedJob.type),
-          jobDescription: {
-            registration: selectedJob.vehicleRegistration,
-            fleetNo: selectedJob.Vehicle.fleetNo,
-            odometer: selectedJob.odometer === 1 ? "N/A" : (selectedJob.odometer || "N/A"),
-            vehicleType: VehicleTypeMap(selectedJob.Vehicle.type),
-          },
-          customerComments: selectedJob.inspectionComments,
+          billing: billingSnapshot(selectedJob),
           invoiceComment: resolveComment(commentId, customComment),
           sendEmail,
           sendPdfEmail,
@@ -243,7 +190,7 @@ const JobDetails: React.FC = () => {
       const data = await response.json();
 
       if (!response.ok) {
-        if(data.safeToRetry===true) { review(jobId,null); setFeedback({kind:"error",text:data.error||"Invoice request rejected before creation"}); }
+        if(data.safeToRetry===true) { review(jobId,null); setFeedback({kind:"error",text:data.error||"Invoice request rejected before creation"}); if(response.status===409) dispatch(fetchJobs()); }
         else { const message=`Check MYOB before retrying${data.invoiceNumber?` (invoice ${data.invoiceNumber})`:""}. ${data.error||"Outcome unknown"}`; review(jobId,message); setFeedback({kind:"warning",text:message}); }
         return;
       }

@@ -3,8 +3,6 @@ import { createSlice, createAsyncThunk, PayloadAction } from "@reduxjs/toolkit";
 export interface Customer {
   id: string;
   name: string;
-  email: string;
-  phone: string | null;
   jobDueDateType: string | null;
   balanceDueDate: number | null;
 }
@@ -13,17 +11,12 @@ export interface Part {
   id: string;
   manufacturingPartNumber: string;
   myobAccountUID: string | null;
-  description: string;
   invoiceDisplay: string;
 }
 
 export interface Vehicle {
   id: string;
   registration: string;
-  vin: string | null;
-  make: string | null;
-  model: string | null;
-  year: number | null;
   type: string;
   fleetNo: string | null;
 }
@@ -43,11 +36,7 @@ export interface Job {
   type: string;
   vehicleId: string;
 
-  imageUrls: string | null;
 
-  nextServiceDate: string | null;
-  nextServiceType: string | null;
-  nextServiceKM: number | null;
 
   status: string;
   odometer: number | null;
@@ -62,17 +51,12 @@ export interface Job {
   serviceString: string;
 
   vehicleRegistration: string;
-  vehicleVin: string;
 
   Customer: Customer;
   Vehicle: Vehicle;
   JobPart: JobPart[];
 
   invoiceId: string | null;
-  discordUrl: string | null;
-  team_group: string | null;
-  job_hours_reported: number | null;
-  job_hours_charged: number | null;
 }
 
 export interface JobState {
@@ -123,6 +107,10 @@ const jobSlice = createSlice({
       .addCase(fetchJobs.fulfilled, (state, action: PayloadAction<Job[]>) => {
         state.status = "succeeded";
         state.jobs = action.payload;
+        if (state.selectedJob) {
+          const selectedId = state.selectedJob.id;
+          state.selectedJob = action.payload.find(job => job.id === selectedId) ?? null;
+        }
       })
       .addCase(fetchJobs.rejected, (state, action) => {
         state.status = "failed";

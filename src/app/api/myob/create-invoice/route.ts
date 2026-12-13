@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
-import { Part } from "@/lib/features/jobs/jobsSlice";
+import type { Part } from "@/lib/features/jobs/jobsSlice";
+import { isDeepStrictEqual } from "node:util";
+import { billingSnapshot, validBillingJob } from "@/lib/ahvwInvoiceBilling";
 import { DEFAULT_COMMENT } from "@/lib/commentPresets";
 import { fetchInvoicePdf, sendInvoicePdfEmail } from "@/lib/invoiceEmail";
 interface PartType {
@@ -12,7 +14,7 @@ interface PartType {
 }
 
 import { rejected, sameOrigin, verifiedAdmin } from "@/lib/ahvwAdmin";
-import { preflightInvoice, completeInvoice } from "@/lib/ahvwInvoiceDb";
+import { preflightInvoice, completeInvoice, getInvoiceJob } from "@/lib/ahvwInvoiceDb";
 import { validJobId, writesEnabled } from "@/lib/ahvwInvoicePolicy";
 export const runtime="nodejs";
 export async function POST(req: Request) {
@@ -22,23 +24,22 @@ export async function POST(req: Request) {
   let attemptedInvoice: string | null = null;
   const reply=(data:Record<string,unknown>,init?:ResponseInit)=>NextResponse.json({...data,...(!attemptedInvoice?{safeToRetry:true}:{})},init);
   try {
-    const {
-      jobId,
-      jobDate,
-      customerName,
-      vehicleRegistration,
-      parts,
-      jobType,
-      customerJobDueDateType,
-      customerBalanceDueDate,
-      jobDescription,
-      customerComments,
-      invoiceComment,
-      sendEmail,
-      sendPdfEmail,
-    } = await req.json();
+    const { billing, invoiceComment, sendEmail, sendPdfEmail } = await req.json();
+    const jobId = billing?.jobId;
     if (!validJobId(jobId)) return rejected(400,"Invalid Job identity");
+    if (typeof sendEmail !== "boolean" || typeof sendPdfEmail !== "boolean" ||
+        (sendPdfEmail && !sendEmail) ||
+        (invoiceComment !== undefined && typeof invoiceComment !== "string")) {
+      return rejected(400,"Invalid invoice options");
+    }
     if (!(await preflightInvoice(jobId))) return rejected(409,"Job is no longer eligible for invoicing");
+    const authoritativeJob = await getInvoiceJob(jobId);
+    if (!authoritativeJob) return rejected(409,"Job is no longer eligible for invoicing");
+    if (!validBillingJob(authoritativeJob)) return rejected(409,"Check billing quantities, prices, dates and MYOB item links before invoicing");
+    const authoritativeBilling = billingSnapshot(authoritativeJob);
+    if (!isDeepStrictEqual(billing, authoritativeBilling)) return rejected(409,"Job billing details changed. Review refreshed Job before invoicing");
+    const { jobDate, customerName, vehicleRegistration, parts, jobType,
+      customerJobDueDateType, customerBalanceDueDate, jobDescription, customerComments } = authoritativeBilling;
 
     // Retrieve stored access token from cookies
 
@@ -195,6 +196,11 @@ Vehicle Type: ${jobDescription.vehicleType}
 
     // Recheck immediately before the external accounting write.
     if (!(await preflightInvoice(jobId))) return rejected(409,"Job changed before invoice creation");
+    const latestJob = await getInvoiceJob(jobId);
+    if (!latestJob || !validBillingJob(latestJob) ||
+        !isDeepStrictEqual(billingSnapshot(latestJob), authoritativeBilling)) {
+      return rejected(409,"Job billing details changed before invoice creation. Review refreshed Job");
+    }
     attemptedInvoice=invoiceData.Number;
     const response = await fetch(
       `${apiBaseUrl}/${companyFileId}/Sale/Invoice/Item`,

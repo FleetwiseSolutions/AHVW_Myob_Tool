@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
-import { ADMIN_COOKIE, rejected, sameOrigin } from "@/lib/ahvwAdmin";
+import { ADMIN_COOKIE, rejected, sameOrigin, publicSupabaseKey } from "@/lib/ahvwAdmin";
 export async function POST(req: Request) {
   if (!sameOrigin(req)) return rejected(403, "Request origin rejected");
   const store = await cookies();
@@ -13,7 +13,7 @@ export async function POST(req: Request) {
   if (token) {
     try {
       // Auth sign-out endpoint accepts the current access token directly.
-      const response = await fetch(`${process.env.NEXT_PUBLIC_SUPABASE_URL}/auth/v1/logout?scope=local`, { method: "POST", headers: { apikey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, Authorization: `Bearer ${token}` }, cache: "no-store" });
+      const response = await fetch(`${process.env.NEXT_PUBLIC_SUPABASE_URL}/auth/v1/logout?scope=local`, { method: "POST", headers: { apikey: publicSupabaseKey(), Authorization: `Bearer ${token}` }, cache: "no-store" });
       revoked = response.ok;
     } catch { /* browser cookies are already cleared */ }
   }

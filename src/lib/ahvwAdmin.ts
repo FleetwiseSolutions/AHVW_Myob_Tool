@@ -1,10 +1,15 @@
 import { createClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import { selectPublicKey } from "./ahvwPublicKey";
+
+export function publicSupabaseKey() {
+  return selectPublicKey(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
+}
 
 export const ADMIN_COOKIE = "ahvw_admin_access";
 export function authClient(token?: string) {
-  return createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
+  return createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, publicSupabaseKey(), {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
     ...(token ? { global: { headers: { Authorization: `Bearer ${token}` } } } : {}),
   });
