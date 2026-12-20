@@ -1,3 +1,4 @@
+import { adminPasswordMethod } from "./adminPasswordPolicy.mjs";
 import { createClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
@@ -24,7 +25,7 @@ export async function verifiedAdmin() {
   try {
     const client = authClient(token);
     const { data, error } = await client.auth.getUser(token);
-    if (error || !allowedAdmin(data.user?.id) || !data.user?.email_confirmed_at) return null;
+    if (error || !allowedAdmin(data.user?.id) || !data.user?.email_confirmed_at || !adminPasswordMethod(token)) return null;
     return { client, id: data.user.id };
   } catch { return null; }
 }
