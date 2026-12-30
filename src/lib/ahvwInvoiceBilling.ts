@@ -68,3 +68,100 @@ export function validBillingJob(job: Job): boolean {
       Number.isFinite(part.quantity * part.sellPrice) &&
       typeof part.Part.myobAccountUID === "string" && !!part.Part.myobAccountUID.trim());
 }
+
+export type InvoiceLine = {
+  id: string;
+  description: string;
+  quantity: number;
+  price: number;
+  item: string;
+  subtotal: number;
+  fitting?: boolean;
+  actualMinutes?: number;
+  standardPerUnit?: number;
+  standardTotal?: number;
+  invoiceHours?: number;
+  type?: string;
+};
+
+const rounded = (amount: number, precision: number) => Number(amount.toFixed(precision));
+const validNonnegative = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0;
+
+export function invoiceReview(job: Job) {
+  const billing = billingSnapshot(job);
+  const review = job.billingReview;
+  if (!review || !job.Customer.name.trim() || !Number.isFinite(Date.parse(job.dateOut))) {
+    throw new Error("Job billing data is incomplete.");
+  }
+  if (job.JobPart.length === 0) throw new Error("Add invoice lines before creating an invoice.");
+  const lines: InvoiceLine[] = [];
+  function append(line: Omit<InvoiceLine, "subtotal">) {
+    if (!line.item?.trim() || !Number.isFinite(line.quantity) || !Number.isFinite(line.price) ||
+        !Number.isFinite(line.quantity * line.price) || !line.description.trim()) {
+      throw new Error("Check invoice descriptions, quantities, prices and MYOB item mappings.");
+    }
+    lines.push({...line, subtotal: rounded(line.price * line.quantity, 2)});
+  }
+  for (const [index, part] of job.JobPart.entries()) {
+    const original = billing.parts[index];
+    const item = part.Part.myobAccountUID ?? "";
+    const legacy = {id: part.id, description: original.description, quantity: original.quantity, price: original.price, item};
+    const timing = review.lines[part.id];
+    if (!review.optionOne) {
+      append({...legacy, actualMinutes: timing?.actualMinutes, standardPerUnit: timing?.standardPerUnit,
+        standardTotal: timing ? timing.standardPerUnit * part.quantity : undefined});
+      continue;
+    }
+    if (!timing || !validNonnegative(timing.standardPerUnit) || !validNonnegative(timing.actualMinutes) ||
+        !validNonnegative(part.sellPrice) || !validNonnegative(part.quantity) || part.quantity === 0 ||
+        timing.invoiceHours !== null && !validNonnegative(timing.invoiceHours)) {
+      throw new Error("Check the quantities, prices and timing for each Option 1 job line.");
+    }
+    const type = timing.approvedType;
+    if (type !== "Physical Part" && type !== "Fixed Charge Repair" && type !== "Other Repair") {
+      throw new Error("Review every job line in Management before using Option 1. Service Hours Summary is reserved for Option 2.");
+    }
+    const actual = timing.actualMinutes / 60;
+    const standardTotal = part.quantity * timing.standardPerUnit;
+    const metrics = {actualMinutes: timing.actualMinutes, standardPerUnit: timing.standardPerUnit, standardTotal, type};
+    const invoiceHours = rounded(timing.invoiceHours ?? (type === "Other Repair" ? actual : Math.max(standardTotal, actual)), 4);
+    if (type !== "Other Repair") {
+      const description = type === "Physical Part"
+        ? [(part.Part.invoiceDisplay || original.name).trim(), [original.name,part.comments].filter(Boolean).join(" | ")].join("\n")
+        : original.description;
+      append({...legacy, ...metrics, description});
+    }
+    if (type === "Physical Part" && invoiceHours > 0 || type === "Other Repair") {
+      if (!validNonnegative(review.rate) || review.rate === 0 || !review.rateItem?.trim()) {
+        throw new Error("Select a mapped hourly labour item and rate in Management.");
+      }
+      if (type === "Other Repair" && invoiceHours === 0) {
+        lines.push({...legacy, ...metrics, quantity: 0, price: rounded(review.rate, 2), item: review.rateItem,
+          invoiceHours: 0, subtotal: 0});
+      } else {
+        append({
+          ...(type === "Other Repair" ? metrics : {}),
+          id: type === "Physical Part" ? part.id + ":fitting" : part.id,
+          description: type === "Physical Part" ? "Fitting labour - " + original.name : original.description,
+          quantity: invoiceHours, price: rounded(review.rate, 2), item: review.rateItem,
+          fitting: type === "Physical Part", invoiceHours,
+        });
+      }
+    } else if (type === "Physical Part") {
+      lines[lines.length - 1].invoiceHours = 0;
+    }
+  }
+  const customerLines = lines.filter(line => !review.optionOne || line.type !== "Other Repair" || line.invoiceHours !== 0);
+  if (customerLines.length === 0) throw new Error("This job has no chargeable invoice lines.");
+  const subtotal = rounded(customerLines.reduce((sum, line) => sum + line.subtotal, 0), 2);
+  const gst = rounded(subtotal * 0.1, 2);
+  return {
+    billing, lines, customerLines, subtotal, gst, total: rounded(subtotal + gst, 2),
+    optionOne: review.optionOne, unallocatedMinutes: review.unallocatedMinutes,
+    actualMinutes: lines.reduce((sum, line) => sum + (line.actualMinutes ?? 0), 0),
+    standardTotal: lines.reduce((sum, line) => sum + (line.standardTotal ?? 0), 0),
+    invoiceHours: lines.reduce((sum, line) => sum + (line.invoiceHours ?? 0), 0),
+    fixedTotal: rounded(lines.filter(line => line.type === "Fixed Charge Repair").reduce((sum, line) => sum + line.subtotal, 0), 2),
+  };
+}

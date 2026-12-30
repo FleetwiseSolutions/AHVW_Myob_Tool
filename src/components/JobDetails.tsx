@@ -10,8 +10,9 @@ import { useSelector, useDispatch } from "react-redux";
 import CommentPicker from "./CommentPicker";
 import StatusBadge from "./StatusBadge";
 import { COMMENT_PRESETS, resolveComment } from "@/lib/commentPresets";
-import { formatDate, formatMoney, round2 } from "@/lib/format";
-import { JobMap, VehicleTypeMap, billingSnapshot } from "@/lib/ahvwInvoiceBilling";
+import { formatDate, formatMoney } from "@/lib/format";
+import { JobMap, VehicleTypeMap } from "@/lib/ahvwInvoiceBilling";
+import InvoicePreview, {type InvoicePreviewData} from "./InvoicePreview";
 
 type Feedback = { kind: "success" | "warning" | "error"; text: string };
 
@@ -99,12 +100,13 @@ const JobDetails: React.FC = () => {
   const { selectedJob } = useSelector((state: RootState) => state.jobs);
   const dispatch = useDispatch<AppDispatch>();
   const { status, error } = useSelector((state: RootState) => state.jobs);
-  const [loadingAction, setLoadingAction] = useState<"create" | "email" | "pdf" | null>(
+  const [loadingAction, setLoadingAction] = useState<"preview" | "recover" | "create" | "email" | "pdf" | null>(
     null
   );
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [commentId, setCommentId] = useState<string>(COMMENT_PRESETS[0].id);
   const [customComment, setCustomComment] = useState("");
+  const [preview, setPreview] = useState<InvoicePreviewData | null>(null);
   const [reviewJobs, setReviewJobs] = useState<Record<string,string>>({});
   const reviewRef=useRef<Record<string,string>>({});
   const requestBusy=useRef(false);
@@ -123,6 +125,7 @@ const JobDetails: React.FC = () => {
   const selectedJobId = selectedJob?.id;
   useEffect(() => {
     setFeedback(null);
+    setPreview(null);
   }, [selectedJobId]);
 
   if (status === "loading") {
@@ -153,24 +156,44 @@ const JobDetails: React.FC = () => {
   }
 
   const parts = selectedJob.JobPart ?? [];
-  const subtotal = round2(
-    parts.reduce((sum, part) => sum + part.sellPrice * part.quantity, 0)
-  );
-  const gst = round2(subtotal * 0.1);
-  const total = round2(subtotal + gst);
 
   const alreadyInvoiced =
     !!selectedJob.invoiceId || selectedJob.status === "INVOICED";
   const busy = loadingAction !== null;
   const reviewRequired=!!reviewJobs[selectedJob.id];
+  const invoiceComment = resolveComment(commentId, customComment);
+  const openPreview = preview?.jobId === selectedJob.id && preview.invoiceComment === invoiceComment ? preview : null;
+
+  const loadPreview = async () => {
+    if (requestBusy.current) return;
+    requestBusy.current = true;
+    setLoadingAction("preview");
+    setPreview(null);
+    setFeedback(null);
+    try {
+      const response = await fetch("/api/myob/preview-invoice", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({jobId: selectedJob.id, invoiceComment}),
+      });
+      const data = await response.json();
+      if (response.ok) setPreview(data);
+      else if (data.reviewRequired) review(selectedJob.id, data.error);
+      else setFeedback({kind: "error", text: data.error || "Preview unavailable."});
+    } catch {
+      setFeedback({kind: "error", text: "Preview unavailable. Try again."});
+    } finally {
+      requestBusy.current = false;
+      setLoadingAction(null);
+    }
+  };
 
   // Creates the invoice in MYOB (optionally emailing it) and marks the job.
-  const submitInvoice = async (sendEmail: boolean, sendPdfEmail = false) => {
-    if(requestBusy.current || busy || alreadyInvoiced || reviewRequired || reviewRef.current[selectedJob.id]) return;
+  const submitInvoice = async (sendEmail: boolean, sendPdfEmail = false, recover = false) => {
+    if(requestBusy.current || busy || alreadyInvoiced || !recover && (!openPreview || reviewRequired || reviewRef.current[selectedJob.id])) return;
     requestBusy.current=true;
     const jobId=selectedJob.id;
-    review(jobId,"Invoice request started. If interrupted, check MYOB before retrying.");
-    setLoadingAction(sendPdfEmail ? "pdf" : sendEmail ? "email" : "create");
+    if (!recover) review(jobId,"Invoice request started. Use Recover invoice if interrupted.");
+    setLoadingAction(recover ? "recover" : sendPdfEmail ? "pdf" : sendEmail ? "email" : "create");
     setFeedback(null);
 
     try {
@@ -180,18 +203,26 @@ const JobDetails: React.FC = () => {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          billing: billingSnapshot(selectedJob),
-          invoiceComment: resolveComment(commentId, customComment),
+          jobId,
+          token: openPreview?.token,
+          invoiceComment,
           sendEmail,
           sendPdfEmail,
+          recover,
         }),
       });
 
       const data = await response.json();
 
       if (!response.ok) {
-        if(data.safeToRetry===true) { review(jobId,null); setFeedback({kind:"error",text:data.error||"Invoice request rejected before creation"}); if(response.status===409) dispatch(fetchJobs()); }
-        else { const message=`Check MYOB before retrying${data.invoiceNumber?` (invoice ${data.invoiceNumber})`:""}. ${data.error||"Outcome unknown"}`; review(jobId,message); setFeedback({kind:"warning",text:message}); }
+        if(data.safeToRetry===true) {
+          if (!recover || response.status === 409) review(jobId,null);
+          setPreview(null);
+          setFeedback({kind:"error",text:data.error||"Invoice request rejected before creation"});
+        } else {
+          const message = data.invoiceNumber ? `Invoice ${data.invoiceNumber} · ${data.error}` : data.error || "Invoice outcome unknown";
+          review(jobId,message);
+        }
         return;
       }
 
@@ -211,7 +242,7 @@ const JobDetails: React.FC = () => {
       } else {
         setFeedback({
           kind: "success",
-          text: `Invoice ${data.invoiceNumber} created${
+          text: `Invoice ${data.invoiceNumber} ${recover ? "recovered" : "created"}${ 
             sendPdfEmail
               ? " and emailed with PDF"
               : sendEmail
@@ -339,20 +370,6 @@ const JobDetails: React.FC = () => {
           </table>
         </div>
 
-        <dl className="ml-auto mt-10 w-64 space-y-2 text-sm">
-          <div className="flex justify-between text-slate-600">
-            <dt>Subtotal</dt>
-            <dd className="tabular-nums">{formatMoney(subtotal)}</dd>
-          </div>
-          <div className="flex justify-between text-slate-600">
-            <dt>GST (10%)</dt>
-            <dd className="tabular-nums">{formatMoney(gst)}</dd>
-          </div>
-          <div className="flex justify-between border-t border-slate-200 pt-2 text-base font-semibold text-slate-900">
-            <dt>Total inc. GST</dt>
-            <dd className="tabular-nums">{formatMoney(total)}</dd>
-          </div>
-        </dl>
       </Card>
 
       {/* Invoice */}
@@ -374,8 +391,19 @@ const JobDetails: React.FC = () => {
           </p>
         )}
 
-        {reviewRequired && !alreadyInvoiced && <p role="alert" className="mt-4 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">{reviewJobs[selectedJob.id]}</p>}
-        <div className="mt-6 flex flex-wrap items-center gap-3">
+        {reviewRequired && !alreadyInvoiced && <div className="mt-4">
+          <p role="alert" className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">{reviewJobs[selectedJob.id]}</p>
+          <button type="button" onClick={() => submitInvoice(false, false, true)} disabled={busy}
+            className="mt-3 rounded border border-slate-300 px-4 py-2 text-sm">
+            {loadingAction === "recover" ? "Checking MYOB…" : "Recover invoice"}
+          </button>
+        </div>}
+        {!alreadyInvoiced && !reviewRequired && !openPreview && <button type="button" onClick={loadPreview} disabled={busy}
+          className="mt-4 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">
+          {loadingAction === "preview" ? "Checking invoice…" : "Preview invoice"}
+        </button>}
+        {openPreview && !reviewRequired && <InvoicePreview key={openPreview.token} preview={openPreview} />}
+        {openPreview && <div className="mt-6 flex flex-wrap items-center gap-3">
           <button
             type="button"
             onClick={() => submitInvoice(true)}
@@ -400,7 +428,7 @@ const JobDetails: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => submitInvoice(false, true)}
+            onClick={() => submitInvoice(true, true)}
             disabled={busy || alreadyInvoiced || reviewRequired}
             className="inline-flex items-center gap-2 rounded-lg border border-indigo-300 bg-indigo-50 px-5 py-2.5 text-sm font-medium text-indigo-700 shadow-sm transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
           >
@@ -409,7 +437,7 @@ const JobDetails: React.FC = () => {
               ? "Creating & emailing PDF…"
               : "Create & email PDF"}
           </button>
-        </div>
+        </div>}
 
         {feedback && (
           <p

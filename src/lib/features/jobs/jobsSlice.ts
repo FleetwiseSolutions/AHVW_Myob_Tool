@@ -31,6 +31,22 @@ export interface JobPart {
   Part: Part;
 }
 
+export interface BillingLineReview {
+  approvedType: string | null;
+  standardPerUnit: number;
+  actualMinutes: number;
+  invoiceHours: number | null;
+}
+
+export interface BillingReview {
+  optionOne: boolean;
+  rate: number | null;
+  rateItem: string | null;
+  unallocatedMinutes: number;
+  attemptNumber: string | null;
+  lines: Record<string, BillingLineReview>;
+}
+
 export interface Job {
   id: string;
   type: string;
@@ -55,6 +71,7 @@ export interface Job {
   Customer: Customer;
   Vehicle: Vehicle;
   JobPart: JobPart[];
+  billingReview?: BillingReview;
 
   invoiceId: string | null;
 }

@@ -37,9 +37,9 @@ export async function listInvoiceJobs(): Promise<Job[]> {
 export async function getInvoiceJob(jobId: string): Promise<Job | undefined> {
   return withInvoiceDb(async db => {
     const result = await db.query<{job: Job}>(
-      'SELECT job FROM ahvw_myob.invoice_job_v1 WHERE job_id=$1', [jobId]
+      'SELECT ahvw_myob.invoice_review_v2($1) AS job', [jobId]
     );
-    return result.rows[0]?.job;
+    return result.rows[0]?.job ?? undefined;
   }, true);
 }
 const readSql = 'SELECT id, status::text AS status, "invoiceId" FROM public."Job" WHERE id=$1';
@@ -55,7 +55,26 @@ export async function completeInvoice(jobId: string, invoice: string): Promise<b
   if (!validInvoiceNumber(invoice)) return false;
   return withInvoiceDb(async db=>{
     const result=await db.query<InvoiceJob>(`UPDATE public."Job" SET status='INVOICED', "invoiceId"=$2 WHERE id=$1 AND status::text IN ('COMPLETED','CASH') AND NULLIF(btrim("invoiceId"),'') IS NULL RETURNING id,status::text AS status,"invoiceId"`,[jobId,invoice]);
-    if (result.rowCount === 1) return isExactReceipt(result.rows[0], invoice);
-    return isExactReceipt((await db.query<InvoiceJob>(readSql,[jobId])).rows[0],invoice);
+    const receipt = result.rowCount === 1 ? result.rows[0] : (await db.query<InvoiceJob>(readSql,[jobId])).rows[0];
+    if (!isExactReceipt(receipt, invoice)) return false;
+    const marked = await db.query<{completed:boolean}>('SELECT ahvw_myob.complete_attempt_v2($1,$2) AS completed',[jobId,invoice]);
+    if (!marked.rows[0]?.completed) throw new Error("Invoice attempt could not be marked complete");
+    return true;
   });
+}
+
+export async function claimInvoice(job: Job, payload: object) {
+  return withInvoiceDb(async db => {
+    const result = await db.query<{claim: {state: string; number?: string}}>(
+      'SELECT ahvw_myob.claim_invoice_v2($1,$2,$3) AS claim', [job.id,job,payload]);
+    return result.rows[0].claim;
+  });
+}
+
+export async function getInvoiceAttempt(jobId: string) {
+  return withInvoiceDb(async db => {
+    const result = await db.query<{attempt: {number: string; payload: import("./myobInvoice").InvoicePayload; completed: boolean} | null}>(
+      'SELECT ahvw_myob.invoice_attempt_v2($1) AS attempt', [jobId]);
+    return result.rows[0].attempt;
+  }, true);
 }
