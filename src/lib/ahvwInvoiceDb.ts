@@ -64,8 +64,9 @@ export async function completeInvoice(jobId: string, invoice: string): Promise<b
   });
 }
 
-export async function claimInvoice(job: Job, payload: object) {
+export async function claimInvoice(job: Job, payload: object, quote?: import("./workshopQuote").Quote) {
   return withInvoiceDb(async db => {
+    await db.query("SELECT ahvw_myob.quotes_v1($1,'claim',$2)",[job.id,{id:quote?.id,po:quote?.po}]);
     const result = await db.query<{claim: {state: string; number?: string}}>(
       job.status === "IN_PROGRESS" ? 'SELECT ahvw_myob.claim_active_v3($1,$2,$3) AS claim' :
       'SELECT ahvw_myob.claim_invoice_v2($1,$2,$3) AS claim', [job.id,job,payload]);
@@ -93,4 +94,11 @@ export async function managementPreviewJob(id: string) {
       "SELECT ahvw_myob.management_preview_v1($1) AS job", [id]);
     return result.rows[0]?.job ?? null;
   }, true);
+}
+
+export async function quoteHistory(id:string):Promise<import("./workshopQuote").Quote[]> {
+  return withInvoiceDb(async db=>(await db.query("SELECT ahvw_myob.quotes_v1($1,'read','{}') AS data",[id])).rows[0].data,true);
+}
+export async function quoteWrite(id:string,action:"save"|"reserve"|"accepted"|"uncertain"|"po",args:object) {
+  return withInvoiceDb(async db=>(await db.query("SELECT ahvw_myob.quotes_v1($1,$2,$3) AS data",[id,action,args])).rows[0].data as string);
 }

@@ -1,3 +1,5 @@
+import {applyQuote} from "@/lib/workshopQuote";
+import {quoteHistory} from "@/lib/ahvwInvoiceDb";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { ADMIN_COOKIE, rejected, sameOrigin, verifiedAdmin } from "@/lib/ahvwAdmin";
@@ -27,6 +29,8 @@ export async function POST(request: Request) {
     const adminToken = jar.get(ADMIN_COOKIE)?.value;
     if (!token || !adminToken) return rejected(401, "Connect to MYOB to review invoice mappings");
     const prepared = await prepareInvoice(job, invoiceComment, invoiceClient(token));
+    const [quote] = await quoteHistory(jobId);
+    if(!applyQuote(prepared,quote)) return rejected(409,"Review the latest quote and customer PO in Management before invoicing.");
     const {billing, lines, customerLines, ...summary} = prepared.review;
     return NextResponse.json({
       ...summary,

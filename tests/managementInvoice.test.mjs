@@ -16,7 +16,7 @@ function scenario(status, options={}) {
     token:managementToken("key","review",expires),invoiceComment:"",sendEmail:false,sendPdfEmail:false};
   let attempt;
   const adapters={
-    ...policy,canSubmit,managementToken,process:{env:{AHVW_MYOB_WRITE_ENABLED:"true"}},
+    quoteHistory:async()=>[],applyQuote:()=>true,...policy,canSubmit,managementToken,process:{env:{AHVW_MYOB_WRITE_ENABLED:"true"}},
     sameOrigin:()=>true,verifiedAdmin:()=>true,ADMIN_COOKIE:"cookie",cookies:()=>({get:()=>({value:"key"})}),
     rejected:(status,error)=>({status,error}),NextResponse:{json:(data)=>data},
     invoiceClient:()=>({

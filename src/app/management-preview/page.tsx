@@ -1,3 +1,6 @@
+import QuotePanel from "@/components/QuotePanel";
+import {quoteHistory} from "@/lib/ahvwInvoiceDb";
+import {applyQuote,quoteAddress,quoteDocument,quoteMatches,quoteApproval} from "@/lib/workshopQuote";
 import IssuedInvoiceControls from "@/components/IssuedInvoiceControls";
 import {approvalFor,issuedInvoice,recipientFor} from "@/lib/issuedInvoice";
 import ManagementInvoiceAction from "@/components/ManagementInvoiceAction";
@@ -75,10 +78,13 @@ export default async function ManagementPreview({searchParams}: {searchParams: P
   try {
     const job = await managementPreviewJob(id);
     if (!job || job.id !== id) return <Notice message="Job unavailable. Refresh the job in Management." />;
+    const quotes=await quoteHistory(id);
+    const history=quotes.map(({document,...q})=>({...q,total:document.total}));
+    const latest=quotes[0];
     if (job.historical && !job.invoiceId?.trim()) return <Notice message="This job is already invoiced. No original MYOB invoice number is linked." />;
     const token = (await cookies()).get("myob_access_token")?.value;
     if (!token) return <Notice message="Connect to MYOB to verify the customer, items and GST." login="myob" />;
-    if (job.historical) return await originalInvoice(job, token, actions === 'manage');
+    if (job.historical) return <><QuotePanel jobId={id} history={history}/>{await originalInvoice(job, token, actions === 'manage')}</>;
     if (job.billingReview?.attemptNumber) return allow
       ? <ManagementInvoiceAction jobId={id} pending={job.billingReview.attemptNumber} />
       : <Notice message="Invoice verification pending. Check its status in the Invoice Tool." />;
@@ -87,7 +93,15 @@ export default async function ManagementPreview({searchParams}: {searchParams: P
     const {billing, lines, customerLines, ...summary} = prepared.review;
     const admin = (await cookies()).get(ADMIN_COOKIE)?.value;
     const expires = Date.now() + 10 * 60_000;
-    const eligible = allow && admin && canSubmit(job) &&
+    const recipient=quoteAddress(prepared);
+    const auth=allow && admin && ["IN_PROGRESS","COMPLETED","CASH"].includes(job.status) ? {
+      expires,recipient,total:summary.total,customer:billing.customerName,
+      matches:!latest||quoteMatches(quoteDocument(prepared),latest),
+      configured:!!(process.env.RESEND_API_KEY&&process.env.EMAIL_FROM),
+      approval:quoteApproval(admin,reviewToken(admin,job,prepared),latest,recipient,expires)
+    }:undefined;
+    const approved=applyQuote(prepared,latest);
+    const eligible = approved && allow && admin && canSubmit(job) &&
       await preflightInvoice(id, job.status === "IN_PROGRESS").catch(() => false);
     return <main className="bg-white p-4 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -104,11 +118,12 @@ export default async function ManagementPreview({searchParams}: {searchParams: P
         customerLines: customerLines.map(({id, description, quantity, price, subtotal, fitting}) =>
           ({id, description, quantity, price, subtotal, fitting})),
       }} />
+      <QuotePanel jobId={id} history={history} auth={auth}/>
       {eligible && admin ? <ManagementInvoiceAction jobId={id} approval={{
         token:managementToken(admin, reviewToken(admin, job, prepared), expires),
         expires, confirmStatus:job.status, invoiceComment:DEFAULT_COMMENT,
         customer:billing.customerName, registration:billing.vehicleRegistration, total:summary.total,
-      }} /> : <p className="mt-4">Preview only. {provisional ? "Record Date Out before invoicing." :
+      }} /> : <p className="mt-4">Preview only. {!approved ? "Check the quote delivery or clear a PO attached to changed charges." : provisional ? "Record Date Out before invoicing." :
         !canSubmit(job) ? "This job is not eligible for invoicing." : "Invoice creation is unavailable in this view."}</p>}
     </main>;
   } catch (error) {
