@@ -1,3 +1,5 @@
+import {applyQuote} from "@/lib/workshopQuote";
+import {quoteHistory} from "@/lib/ahvwInvoiceDb";
 import { canSubmit, managementToken } from "@/lib/managementInvoice";
 import { managementPreviewJob } from "@/lib/ahvwInvoiceDb";
 import { NextResponse } from "next/server";
@@ -60,6 +62,8 @@ export async function POST(request: Request) {
     const job = active ? (snapshot && !snapshot.historical ? snapshot : null) : await getInvoiceJob(jobId);
     if (!job || (workshop && (job.status !== confirmStatus || !canSubmit(job))) || (!active && job.status === "IN_PROGRESS")) return rejected(409, "Job is no longer eligible for invoicing");
     const prepared = await prepareInvoice(job, invoiceComment, client);
+    const [quote] = await quoteHistory(jobId);
+    if(!applyQuote(prepared,quote)) return rejected(409,"Review the latest quote and customer PO in Management before invoicing.");
     const review = reviewToken(adminToken, job, prepared);
     if ((workshop && expires <= Date.now()) ||
         !matchesToken(workshop ? managementToken(adminToken, review, expires) : review, token)) {
@@ -70,7 +74,7 @@ export async function POST(request: Request) {
     // A successful claim is durable before the MYOB request. An uncertain claim,
     // accounting request or receipt must always go through the recovery path.
     attempted = number;
-    const claim = await claimInvoice(job, payload);
+    const claim = await claimInvoice(job, payload, quote);
     if (claim.state === "pending") return pending(claim.number);
     if (claim.state !== "claimed") {
       attempted = undefined;
