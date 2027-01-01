@@ -16,7 +16,7 @@ export type InvoicePreviewData = {
 const hours = (value: number | undefined) =>
   value === undefined ? "—" : value.toLocaleString("en-AU", {maximumFractionDigits: 4}) + " h";
 
-export default function InvoicePreview({preview}: {preview: InvoicePreviewData}) {
+export default function InvoicePreview({preview}: {preview: Omit<InvoicePreviewData, "token">}) {
   const [customerView, setCustomerView] = useState(false);
   const display = customerView ? preview.customerLines : preview.lines;
   return <section aria-label="Invoice preview" className="mt-6 space-y-4 border-t border-slate-200 pt-5">

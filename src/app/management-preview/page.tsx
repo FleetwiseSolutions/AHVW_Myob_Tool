@@ -1,0 +1,96 @@
+import { cookies } from "next/headers";
+import { verifiedAdmin } from "@/lib/ahvwAdmin";
+import { managementPreviewJob, type HistoricalJob } from "@/lib/ahvwInvoiceDb";
+import { validJobId } from "@/lib/ahvwInvoicePolicy";
+import { DEFAULT_COMMENT } from "@/lib/commentPresets";
+import { invoiceClient, prepareInvoice, type MyobReceipt } from "@/lib/myobInvoice";
+import { formatMoney } from "@/lib/format";
+import InvoicePreview from "@/components/InvoicePreview";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+export const metadata = {title: "AHVW · Read-only invoice preview"};
+
+function Notice({message, login}: {message: string; login?: "admin" | "myob"}) {
+  return <div role="status" className="m-5 space-y-4 rounded-xl border bg-white p-6">
+    <p>{message}</p>
+    {login && <><a className="inline-block rounded-lg bg-blue-700 px-4 py-3 text-white"
+      href={login === "admin" ? "/" : "/api/myob/auth"} target="_blank" rel="noopener noreferrer">
+      {login === "admin" ? "Sign in to AHVW Invoice Tool" : "Connect to MYOB"}</a>
+      <p>Return to Management and select Refresh preview after connecting.</p></>}
+  </div>;
+}
+
+type Original = MyobReceipt & {
+  Date?: string; Customer?: {UID?: string; Name?: string}; Subtotal?: number;
+  TotalTax?: number; TotalAmount?: number; Comment?: string;
+};
+
+async function originalInvoice(job: HistoricalJob, token: string) {
+  const number = job.invoiceId?.trim();
+  const missing = <Notice message="No verified original MYOB item invoice is available for this job. Historical amounts have not been recalculated." />;
+  if (!number || !/^[A-Za-z0-9._-]{1,64}$/.test(number)) return missing;
+  const client = invoiceClient(token);
+  const results = await client.list<Original>("Sale/Invoice/Item", {$filter: "Number eq '" + number + "'"});
+  const found = results.filter(item => item.Number === number);
+  const uid = found[0]?.UID;
+  if (found.length !== 1 || !uid || !/^[a-f0-9-]{36}$/i.test(uid)) return missing;
+  const receipt = await client.get<Original>("Sale/Invoice/Item/" + uid);
+  if (receipt.Number !== number || !job.customerName?.trim() ||
+      receipt.Customer?.Name?.trim().toLowerCase() !== job.customerName.trim().toLowerCase() ||
+      !Array.isArray(receipt.Lines) || !Number.isFinite(receipt.TotalAmount)) return missing;
+  return <main className="space-y-4 bg-white p-5">
+    <h1 className="text-xl font-bold">MYOB invoice {number}</h1>
+    <p>{job.customerName} · {receipt.Date?.slice(0,10)} · {receipt.CustomerPurchaseOrderNumber}</p>
+    {receipt.Lines.map((line, index) => <div key={index} className="flex justify-between gap-4 border-b pb-2">
+      <span className="whitespace-pre-line">{line.Description}</span>
+      {line.Type === "Transaction" && <span>{line.ShipQuantity ?? line.UnitCount} × {
+        line.UnitPrice == null ? "—" : formatMoney(line.UnitPrice)} · {line.Total == null ? "—" : formatMoney(line.Total)}</span>}
+    </div>)}
+    <div className="text-right">
+      {receipt.Subtotal != null && <p>Subtotal {formatMoney(receipt.Subtotal)}</p>}
+      {receipt.TotalTax != null && <p>Tax {formatMoney(receipt.TotalTax)}</p>}
+      <strong>Total {formatMoney(receipt.TotalAmount!)}</strong>
+    </div>
+    <p className="whitespace-pre-line">{receipt.Comment}</p>
+  </main>;
+}
+
+export default async function ManagementPreview({searchParams}: {searchParams: Promise<{job?: string}>}) {
+  if (!(await verifiedAdmin())) return <Notice message="Your Invoice Tool administrator session is required." login="admin" />;
+  const id = (await searchParams).job;
+  if (!validJobId(id)) return <Notice message="Select a job in Management." />;
+  try {
+    const job = await managementPreviewJob(id);
+    if (!job || job.id !== id) return <Notice message="Job unavailable. Refresh the job in Management." />;
+    if (!job.historical && job.billingReview?.attemptNumber) return <Notice message="An invoice submission is pending. Check its status in the Invoice Tool." />;
+    if (job.historical && !job.invoiceId?.trim()) return <Notice message="This job is already invoiced. No original MYOB invoice number is linked." />;
+    const token = (await cookies()).get("myob_access_token")?.value;
+    if (!token) return <Notice message="Connect to MYOB to verify the customer, items and GST." login="myob" />;
+    if (job.historical) return await originalInvoice(job, token);
+    const provisional = !job.dateOut;
+    const prepared = await prepareInvoice(provisional ? {...job, dateOut: job.dateIn} : job, DEFAULT_COMMENT, invoiceClient(token));
+    const {billing, lines, customerLines, ...summary} = prepared.review;
+    return <main className="bg-white p-4 sm:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-lg font-bold">{billing.customerName}</h1>
+        <span className="rounded bg-green-50 px-3 py-1 text-sm text-green-800">MYOB customer, items and GST verified</span>
+      </div>
+      <p className="mt-1 text-sm">{job.serviceString} · {job.status.replaceAll("_"," ")} · {summary.optionOne ? "Option 1" : "Existing invoice calculation"}</p>
+      {provisional && <p className="mt-2 text-amber-800">Provisional date from Date In. No Date Out recorded.</p>}
+      <InvoicePreview preview={{
+        ...summary, jobId: id, invoiceComment: DEFAULT_COMMENT, customer: billing.customerName,
+        date: billing.jobDate, purchaseOrder: prepared.payload.CustomerPurchaseOrderNumber,
+        notes: prepared.payload.Lines.filter(line => line.Type === "Header").map(line => line.Description),
+        lines: lines.map(({item, ...line}) => ({...line, itemNumber: prepared.items.get(item)})),
+        customerLines: customerLines.map(({id, description, quantity, price, subtotal, fitting}) =>
+          ({id, description, quantity, price, subtotal, fitting})),
+      }} />
+    </main>;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    if (message === "MYOB could not verify the invoice data.") return <Notice message="MYOB verification failed. Check the connection and refresh the preview." login="myob" />;
+    return <Notice message={/^(MYOB|The job|The MYOB|Review every|Check |Add invoice|Job billing|Select a mapped|This job|A mapped)/.test(message)
+      ? message : "Unable to verify this invoice. Refresh the preview and try again."} />;
+  }
+}
