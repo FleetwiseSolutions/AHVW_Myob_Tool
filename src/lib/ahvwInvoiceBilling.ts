@@ -77,6 +77,7 @@ export type InvoiceLine = {
   item: string;
   subtotal: number;
   fitting?: boolean;
+  income?: "parts" | "service";
   actualMinutes?: number;
   standardPerUnit?: number;
   standardTotal?: number;
@@ -106,8 +107,15 @@ export function invoiceReview(job: Job) {
   for (const [index, part] of job.JobPart.entries()) {
     const original = billing.parts[index];
     const item = part.Part.myobAccountUID ?? "";
-    const legacy = {id: part.id, description: original.description, quantity: original.quantity, price: original.price, item};
     const timing = review.lines[part.id];
+    // Hourly rate records are labour even when their catalogue type is Physical Part.
+    const labourRate = ["Service Hours", "Service Hours Truck"].includes(original.name.trim());
+    const classification = timing?.approvedType ??
+      (!review.optionOne && timing?.catalogueReviewed ? timing.catalogueType : null);
+    const income = labourRate || classification === "Fixed Charge Repair" ||
+      classification === "Other Repair" || classification === "Service Hours Summary"
+      ? "service" as const : classification === "Physical Part" ? "parts" as const : undefined;
+    const legacy = {id: part.id, description: original.description, quantity: original.quantity, price: original.price, item, income};
     if (!review.optionOne) {
       append({...legacy, actualMinutes: timing?.actualMinutes, standardPerUnit: timing?.standardPerUnit,
         standardTotal: timing ? timing.standardPerUnit * part.quantity : undefined});
@@ -145,7 +153,7 @@ export function invoiceReview(job: Job) {
           id: type === "Physical Part" ? part.id + ":fitting" : part.id,
           description: type === "Physical Part" ? "Fitting labour - " + original.name : original.description,
           quantity: invoiceHours, price: rounded(review.rate, 2), item: review.rateItem,
-          fitting: type === "Physical Part", invoiceHours,
+          income: "service", fitting: type === "Physical Part", invoiceHours,
         });
       }
     } else if (type === "Physical Part") {

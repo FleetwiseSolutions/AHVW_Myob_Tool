@@ -74,7 +74,7 @@ export default async function ManagementPreview({searchParams}: {searchParams: P
     return <main className="bg-white p-4 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-lg font-bold">{billing.customerName}</h1>
-        <span className="rounded bg-green-50 px-3 py-1 text-sm text-green-800">MYOB customer, items and GST verified</span>
+        <span className="rounded bg-green-50 px-3 py-1 text-sm text-green-800">MYOB customer, items, income accounts and GST verified</span>
       </div>
       <p className="mt-1 text-sm">{job.serviceString} · {job.status.replaceAll("_"," ")} · {summary.optionOne ? "Option 1" : "Existing invoice calculation"}</p>
       {provisional && <p className="mt-2 text-amber-800">Provisional date from Date In. No Date Out recorded.</p>}

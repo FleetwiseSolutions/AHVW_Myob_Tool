@@ -43,7 +43,7 @@ export async function POST(request: Request) {
     }, {headers: {"Cache-Control": "no-store"}});
   } catch (error) {
     const text = error instanceof Error ? error.message : "";
-    return rejected(422, /^(MYOB|The job|The MYOB|Review every|Check |Add invoice|Job billing|Select a mapped|This job)/.test(text)
+    return rejected(422, /^(MYOB|The job|The MYOB|Review every|Check |Add invoice|Job billing|Select a mapped|This job|A mapped)/.test(text)
       ? text : "Invoice review unavailable. Refresh and try again.");
   }
 }
