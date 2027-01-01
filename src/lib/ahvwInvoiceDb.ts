@@ -78,3 +78,17 @@ export async function getInvoiceAttempt(jobId: string) {
     return result.rows[0].attempt;
   }, true);
 }
+
+export type HistoricalJob = {
+  historical: true; id: string; status: string; invoiceId: string | null;
+  serviceString: string; customerName: string;
+};
+
+// Separate from the creation path, which must continue using invoice_review_v2.
+export async function managementPreviewJob(id: string) {
+  return withInvoiceDb(async db => {
+    const result = await db.query<{job: (Job & {historical?: false}) | HistoricalJob | null}>(
+      "SELECT ahvw_myob.management_preview_v1($1) AS job", [id]);
+    return result.rows[0]?.job ?? null;
+  }, true);
+}
