@@ -7,7 +7,9 @@ type CustomerLine = {id: string; description: string; quantity: number; price: n
 type AdminLine = CustomerLine & {
   itemNumber?: string; actualMinutes?: number; standardPerUnit?: number; standardTotal?: number; invoiceHours?: number;
 };
+type Income = {item: string; account: string; amount: number};
 export type InvoicePreviewData = {
+  allocation: {parts: Income; service: Income};
   token: string; jobId: string; invoiceComment: string; customer: string; date: string; purchaseOrder: string; notes: string[];
   optionOne: boolean; lines: AdminLine[]; customerLines: CustomerLine[]; subtotal: number; gst: number; total: number;
   actualMinutes: number; unallocatedMinutes: number; standardTotal: number; invoiceHours: number; fixedTotal: number;
@@ -39,6 +41,24 @@ export default function InvoicePreview({preview}: {preview: Omit<InvoicePreviewD
           <div><dt>Fixed services ex. GST</dt><dd className="font-semibold">{formatMoney(preview.fixedTotal)}</dd></div>
         </>}
       </dl>
+      <section aria-label="Income Allocation Summary" className="rounded-lg border border-slate-200 p-3 text-sm">
+        <h4 className="font-semibold">Income Allocation Summary</h4>
+        <p className="text-xs text-slate-600">Verified MYOB sales accounts · Excluding GST</p>
+        <dl className="mt-2 divide-y divide-slate-100 tabular-nums">
+          {(["parts", "service"] as const).map(key => {
+            const row = preview.allocation[key];
+            return <div key={key} className="flex items-center justify-between gap-2 py-2">
+              <dt>{key === "parts" ? "Parts" : "Services & labour"}
+                <span className="block text-xs text-slate-600">MYOB {row.item} · {row.account}</span>
+              </dt>
+              <dd className="font-medium">{formatMoney(row.amount)}</dd>
+            </div>;
+          })}
+          <div className="flex justify-between gap-2 pt-2 font-semibold">
+            <dt>Total revenue ex. GST</dt><dd>{formatMoney(preview.subtotal)}</dd>
+          </div>
+        </dl>
+      </section>
       {preview.unallocatedMinutes > 0 && <p className="text-sm">Whole-job time awaiting allocation {hours(preview.unallocatedMinutes / 60)}</p>}
     </div>}
     <div className="overflow-x-auto">

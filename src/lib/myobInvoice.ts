@@ -70,15 +70,37 @@ export async function prepareInvoice(job: Job, comment: string, client: InvoiceC
   if (taxes.length !== 1) throw new Error("MYOB must have one active GST code at 10%.");
   const tax = taxes[0];
   const items = new Map<string, string>();
+  const accounts = new Map<string, string>();
+  const allocation = {
+    parts: {item: "1044", account: "4-1461", amount: 0},
+    service: {item: "1015", account: "4-1450", amount: 0},
+  };
   for (let start = 0; start < itemIds.length; start += 8) {
     await Promise.all(itemIds.slice(start, start + 8).map(async uid => {
-      const item = await client.get<{UID?: string; Number?: string; IsActive?: boolean; IsSold?: boolean}>("Inventory/Item/" + uid);
-      if (item.UID?.toLowerCase() !== uid.toLowerCase() || !item.Number || item.IsActive === false || item.IsSold === false) {
+      const item = await client.get<{UID?: string; Number?: string; IsActive?: boolean; IsSold?: boolean; IncomeAccount?: {DisplayID?: string}}>("Inventory/Item/" + uid);
+      if (item.UID?.toLowerCase() !== uid.toLowerCase() || !item.Number || item.IsActive !== true || item.IsSold !== true) {
         throw new Error("A mapped MYOB item is inactive or unavailable for sales.");
       }
       items.set(uid, item.Number);
+      accounts.set(uid, item.IncomeAccount?.DisplayID?.trim() ?? "");
     }));
   }
+  // Repeated on submission by prepareInvoice, before claim or MYOB POST.
+  for (const line of customerLines) {
+    if (!line.income) throw new Error("Review every job line in Management before allocating income.");
+    const target = allocation[line.income];
+    if (items.get(line.item) !== target.item || accounts.get(line.item) !== target.account) {
+      const kind = line.income === "parts" ? "parts" : "services and labour";
+      throw new Error("Check the income allocation for " + kind + ". Expected MYOB " +
+        target.item + " and income account " + target.account + ".");
+    }
+    target.amount += Math.round(line.subtotal * 100);
+  }
+  if (allocation.parts.amount + allocation.service.amount !== Math.round(review.subtotal * 100)) {
+    throw new Error("Check the income allocation total against the invoice subtotal.");
+  }
+  allocation.parts.amount /= 100;
+  allocation.service.amount /= 100;
   const {jobDescription} = billing;
   const payload = {
     Customer: {UID: customer.UID!},
@@ -114,7 +136,7 @@ export async function prepareInvoice(job: Job, comment: string, client: InvoiceC
     ],
     Comment: comment,
   };
-  return {review, payload, customer, items};
+  return {review: {...review, allocation}, payload, customer, items};
 }
 
 type PreparedInvoice = Awaited<ReturnType<typeof prepareInvoice>>;
@@ -123,7 +145,7 @@ export type InvoicePayload = PreparedInvoice["payload"] & {Number: string};
 export function reviewToken(secret: string, job: Job, prepared: PreparedInvoice) {
   // Bind the approved bill, the exact database review, and the MYOB mappings to this admin session.
   return createHmac("sha256", secret).update(JSON.stringify({
-    job, payload: prepared.payload, items: [...prepared.items].sort(([a], [b]) => a.localeCompare(b)),
+    job, payload: prepared.payload, allocation: prepared.review.allocation, items: [...prepared.items].sort(([a], [b]) => a.localeCompare(b)),
   })).digest("hex");
 }
 

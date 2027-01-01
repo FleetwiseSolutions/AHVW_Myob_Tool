@@ -33,6 +33,8 @@ export interface JobPart {
 
 export interface BillingLineReview {
   approvedType: string | null;
+  catalogueType?: string;
+  catalogueReviewed?: boolean;
   standardPerUnit: number;
   actualMinutes: number;
   invoiceHours: number | null;

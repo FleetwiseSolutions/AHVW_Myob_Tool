@@ -87,10 +87,13 @@ test("binds the approved MYOB sale items and GST to the preview and recovery rec
     },
     async get(path) {
       const UID=path.split("/").at(-1);
-      return {UID,Number:"MYOB-"+UID.slice(-2),IsSold:true};
+      const part=[uid(1),uid(6)].includes(UID);
+      return {UID,Number:part?"1044":"1015",IsSold:true,IsActive:true,IncomeAccount:{DisplayID:part?"4-1461":"4-1450"}};
     },
   };
   const prepared=await prepareInvoice(job,"Approved",client);
+  assert.equal(prepared.review.allocation.parts.amount,678.50);
+  assert.equal(prepared.review.allocation.service.amount,930);
   const payload={...prepared.payload,Number:"A261231120000"};
   const goods=payload.Lines.filter(line => line.Type === "Transaction");
   assert.deepEqual(goods.map(line => line.Item.UID),[uid(1),uid(9),uid(2),uid(3),uid(9),uid(9),uid(6),uid(9)]);
@@ -106,4 +109,74 @@ test("binds the approved MYOB sale items and GST to the preview and recovery rec
   assert.equal(matchesToken(reviewToken("session",job,revised),token),false);
   rate=0;
   await assert.rejects(prepareInvoice(job,"Approved",client),/active GST code at 10%/);
+});
+
+const partsId="00000000-0000-4000-8000-000000000001";
+const labourId="00000000-0000-4000-8000-000000000002";
+function setup(optionOne=true) {
+  const job=jobForMockup();
+  job.billingReview.optionOne=optionOne;
+  job.billingReview.rateItem=labourId;
+  for(const line of job.JobPart) {
+    line.Part.myobAccountUID=job.billingReview.lines[line.id].approvedType==="Physical Part"?partsId:labourId;
+  }
+  const client={
+    async list(path){return path==="Contact/Customer"?[{UID:"customer",CompanyName:"Acme"}]:[{UID:"tax",Code:"GST",Rate:10}]},
+    async get(path){
+      const UID=path.split("/").at(-1);
+      return {UID,IsActive:true,IsSold:true,Number:UID===partsId?"1044":"1015",
+        IncomeAccount:{DisplayID:UID===partsId?"4-1461":"4-1450"}};
+    }
+  };
+  return {client,job};
+}
+for (const option of [true,false]) {
+  test("rejects incorrect fixed and physical item mappings, optionOne="+option,async()=>{
+    for(const [index,wrong] of [[0,labourId],[1,partsId]]) {
+      const {job,client}=setup(option);
+      job.JobPart[index].Part.myobAccountUID=wrong;
+      await assert.rejects(prepareInvoice(job,"",client),/income allocation/);
+    }
+  });
+  test("rejects incorrect, missing or disabled income mappings, optionOne="+option,async()=>{
+    for(const patch of [{IncomeAccount:{DisplayID:"4-0000"}},{IncomeAccount:null},{IsSold:false},{IsActive:false},{Number:"1000"}]) {
+      const {job,client}=setup(option);
+      const get=client.get;
+      client.get=async path=>({...await get(path),...patch});
+      await assert.rejects(prepareInvoice(job,"",client),/income allocation|inactive/);
+    }
+  });
+}
+test("uses 1015 for explicit labour items, keeping prices and quantities",async()=>{
+  for (const name of ["Service Hours","Service Hours Truck"]) {
+    const {job,client}=setup(false);
+    const row=job.JobPart[0];
+    row.Part.manufacturingPartNumber=name;
+    row.Part.myobAccountUID=labourId;
+    const review=(await prepareInvoice(job,"",client)).review;
+    assert.equal(review.allocation.parts.amount,660);
+    assert.equal(review.allocation.service.amount,373.5);
+    row.Part.myobAccountUID=partsId;
+    await assert.rejects(prepareInvoice(job,"",client),/1015/);
+  }
+});
+test("legacy requires approval or reviewed catalogue type and excludes waived charges",async()=>{
+  const {job,client}=setup(false);
+  const timing=job.billingReview.lines.HUB;
+  timing.approvedType=null;
+  await assert.rejects(prepareInvoice(job,"",client),/Review every/);
+  timing.catalogueReviewed=true;
+  timing.catalogueType="Fixed Charge Repair";
+  const review=(await prepareInvoice(job,"",client)).review;
+  assert.equal(review.allocation.service.amount,355);
+});
+test("YV97UW example and labour income guard",async()=>{
+  const {job,client}=setup();
+  job.JobPart=job.JobPart.slice(0,1);
+  job.JobPart[0].sellPrice=183;
+  Object.assign(job.billingReview.lines["42AMB"],{actualMinutes:90,invoiceHours:2});
+  const {review}=await prepareInvoice(job,"",client);
+  assert.deepEqual([review.allocation.parts.amount,review.allocation.service.amount,review.subtotal,review.gst,review.total],[183,200,383,38.30,421.30]);
+  job.billingReview.rateItem=partsId;
+  await assert.rejects(prepareInvoice(job,"",client),/1015/);
 });
