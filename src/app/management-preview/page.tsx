@@ -1,3 +1,5 @@
+import IssuedInvoiceControls from "@/components/IssuedInvoiceControls";
+import {approvalFor,issuedInvoice,recipientFor} from "@/lib/issuedInvoice";
 import ManagementInvoiceAction from "@/components/ManagementInvoiceAction";
 import { canSubmit, managementToken } from "@/lib/managementInvoice";
 import { ADMIN_COOKIE } from "@/lib/ahvwAdmin";
@@ -9,7 +11,7 @@ import { verifiedAdmin } from "@/lib/ahvwAdmin";
 import { managementPreviewJob, type HistoricalJob } from "@/lib/ahvwInvoiceDb";
 import { validJobId } from "@/lib/ahvwInvoicePolicy";
 import { DEFAULT_COMMENT } from "@/lib/commentPresets";
-import { invoiceClient, prepareInvoice, type MyobReceipt } from "@/lib/myobInvoice";
+import { invoiceClient, prepareInvoice } from "@/lib/myobInvoice";
 import { formatMoney } from "@/lib/format";
 import InvoicePreview from "@/components/InvoicePreview";
 
@@ -27,28 +29,31 @@ function Notice({message, login}: {message: string; login?: "admin" | "myob"}) {
   </div>;
 }
 
-type Original = MyobReceipt & {
-  Date?: string; Customer?: {UID?: string; Name?: string}; Subtotal?: number;
-  TotalTax?: number; TotalAmount?: number; Comment?: string;
-};
-
-async function originalInvoice(job: HistoricalJob, token: string) {
-  const number = job.invoiceId?.trim();
-  const missing = <Notice message="No verified original MYOB item invoice is available for this job. Historical amounts have not been recalculated." />;
-  if (!number || !/^[A-Za-z0-9._-]{1,64}$/.test(number)) return missing;
+async function originalInvoice(job: HistoricalJob, token: string, manage: boolean) {
   const client = invoiceClient(token);
-  const results = await client.list<Original>("Sale/Invoice/Item", {$filter: "Number eq '" + number + "'"});
-  const found = results.filter(item => item.Number === number);
-  const uid = found[0]?.UID;
-  if (found.length !== 1 || !uid || !/^[a-f0-9-]{36}$/i.test(uid)) return missing;
-  const receipt = await client.get<Original>("Sale/Invoice/Item/" + uid);
-  if (receipt.Number !== number || !job.customerName?.trim() ||
-      receipt.Customer?.Name?.trim().toLowerCase() !== job.customerName.trim().toLowerCase() ||
-      !Array.isArray(receipt.Lines) || !Number.isFinite(receipt.TotalAmount)) return missing;
+  const invoice = await issuedInvoice(job,client);
+  if (!invoice) return <Notice message="No verified original MYOB item invoice is available for this job. Historical amounts have not been recalculated." />;
+  const {receipt,number,total,balance,applied,label,lines} = invoice;
+  const admin = (await cookies()).get(ADMIN_COOKIE)?.value;
+  const controls = manage && job.status === "INVOICED";
+  const email = controls && admin && writesEnabled(process.env.AHVW_MYOB_WRITE_ENABLED)
+    ? await recipientFor(invoice,client).catch(()=>null) : null;
+  const expires = Date.now()+600000;
+  const mail = email && admin ? {email,expires,approval:approvalFor(admin,job.id,invoice,email,expires)} : null;
   return <main className="space-y-4 bg-white p-5">
-    <h1 className="text-xl font-bold">MYOB invoice {number}</h1>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h1 className="text-xl font-bold">MYOB invoice {number}</h1>
+      <span className="rounded-lg bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-900">{label} · MYOB {receipt.Status || "status unavailable"}</span>
+    </div>
     <p>{job.customerName} · {receipt.Date?.slice(0,10)} · {receipt.CustomerPurchaseOrderNumber}</p>
-    {receipt.Lines.map((line, index) => <div key={index} className="flex justify-between gap-4 border-b pb-2">
+    <dl className="grid gap-3 rounded-xl border bg-slate-50 p-4 sm:grid-cols-3">
+      {([["Invoice total",total],["Paid or credited",applied],["Outstanding balance",balance]] as const).map(([title,value]) =>
+        <div key={title}><dt className="text-sm text-slate-600">{title}</dt>
+          <dd className="text-xl font-bold">{value === null ? "Unavailable" : formatMoney(value)}</dd></div>)}
+    </dl>
+    {controls && <IssuedInvoiceControls jobId={job.id} number={number} total={total} customer={job.customerName} mail={mail} />}
+    <h2 className="font-semibold">Original invoice lines</h2>
+    {lines.map((line, index) => <div key={index} className="flex justify-between gap-4 border-b pb-2">
       <span className="whitespace-pre-line">{line.Description}</span>
       {line.Type === "Transaction" && <span>{line.ShipQuantity ?? line.UnitCount} × {
         line.UnitPrice == null ? "—" : formatMoney(line.UnitPrice)} · {line.Total == null ? "—" : formatMoney(line.Total)}</span>}
@@ -56,7 +61,7 @@ async function originalInvoice(job: HistoricalJob, token: string) {
     <div className="text-right">
       {receipt.Subtotal != null && <p>Subtotal {formatMoney(receipt.Subtotal)}</p>}
       {receipt.TotalTax != null && <p>Tax {formatMoney(receipt.TotalTax)}</p>}
-      <strong>Total {formatMoney(receipt.TotalAmount!)}</strong>
+      <strong>Total {formatMoney(total)}</strong>
     </div>
     <p className="whitespace-pre-line">{receipt.Comment}</p>
   </main>;
@@ -73,7 +78,7 @@ export default async function ManagementPreview({searchParams}: {searchParams: P
     if (job.historical && !job.invoiceId?.trim()) return <Notice message="This job is already invoiced. No original MYOB invoice number is linked." />;
     const token = (await cookies()).get("myob_access_token")?.value;
     if (!token) return <Notice message="Connect to MYOB to verify the customer, items and GST." login="myob" />;
-    if (job.historical) return await originalInvoice(job, token);
+    if (job.historical) return await originalInvoice(job, token, actions === 'manage');
     if (job.billingReview?.attemptNumber) return allow
       ? <ManagementInvoiceAction jobId={id} pending={job.billingReview.attemptNumber} />
       : <Notice message="Invoice verification pending. Check its status in the Invoice Tool." />;
