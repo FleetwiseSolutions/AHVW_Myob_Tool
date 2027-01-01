@@ -43,11 +43,12 @@ export async function getInvoiceJob(jobId: string): Promise<Job | undefined> {
   }, true);
 }
 const readSql = 'SELECT id, status::text AS status, "invoiceId" FROM public."Job" WHERE id=$1';
-export async function preflightInvoice(jobId: string): Promise<boolean> {
+export async function preflightInvoice(jobId: string, active = false): Promise<boolean> {
   return withInvoiceDb(async db => {
     // Confirm the narrow role and columns are usable before creating a MYOB invoice.
     const checks = await db.query(`SELECT has_column_privilege(current_user,'public."Job"','status','UPDATE') AS status_ok, has_column_privilege(current_user,'public."Job"','invoiceId','UPDATE') AS invoice_ok, EXISTS(SELECT 1 FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE t.tgrelid='public."Job"'::regclass AND n.nspname='job_parts' AND p.proname='direct_job_guard' AND NOT t.tgisinternal AND t.tgenabled IN ('O','A')) AS guard_ok, EXISTS(SELECT 1 FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE t.tgrelid='public."Job"'::regclass AND t.tgname='zzy_ahvw_invoice_writer_guard' AND n.nspname='ahvw_myob' AND p.proname='invoice_writer_guard_v1' AND NOT t.tgisinternal AND t.tgenabled IN ('O','A')) AS narrow_guard_ok`);
     if (!checks.rows[0]?.status_ok || !checks.rows[0]?.invoice_ok || !checks.rows[0]?.guard_ok || !checks.rows[0]?.narrow_guard_ok) throw new Error("Invoice guard or grants not ready");
+    if (active) return (await db.query("SELECT has_function_privilege(current_user,'ahvw_myob.claim_active_v3(text,jsonb,jsonb)','EXECUTE') AS ok")).rows[0]?.ok === true;
     return isEligible((await db.query<InvoiceJob>(readSql,[jobId])).rows[0]);
   }, true);
 }
@@ -66,6 +67,7 @@ export async function completeInvoice(jobId: string, invoice: string): Promise<b
 export async function claimInvoice(job: Job, payload: object) {
   return withInvoiceDb(async db => {
     const result = await db.query<{claim: {state: string; number?: string}}>(
+      job.status === "IN_PROGRESS" ? 'SELECT ahvw_myob.claim_active_v3($1,$2,$3) AS claim' :
       'SELECT ahvw_myob.claim_invoice_v2($1,$2,$3) AS claim', [job.id,job,payload]);
     return result.rows[0].claim;
   });
@@ -84,7 +86,7 @@ export type HistoricalJob = {
   serviceString: string; customerName: string;
 };
 
-// Separate from the creation path, which must continue using invoice_review_v2.
+// Active approvals are compared to this exact snapshot again under the job lock.
 export async function managementPreviewJob(id: string) {
   return withInvoiceDb(async db => {
     const result = await db.query<{job: (Job & {historical?: false}) | HistoricalJob | null}>(
