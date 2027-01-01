@@ -2,6 +2,8 @@ import type { Job } from "./features/jobs/jobsSlice";
 
 export const JobMap = (jobType: string) => {
   switch (jobType) {
+    case "OTHER":
+      return "Other";
     case "C_SERVICE":
       return "C Service";
     case "A_SERVICE":
@@ -15,8 +17,10 @@ export const JobMap = (jobType: string) => {
 
 export const VehicleTypeMap = (vehicleType: string) => {
   switch (vehicleType) {
+    case "A_TAUTLINER":
     case "ATAUTLINER":
       return "A Trailer Tautliner";
+    case "B_TAUTLINER":
     case "BTAUTLINER":
       return "B Trailer Tautliner";
     case "AREFER":

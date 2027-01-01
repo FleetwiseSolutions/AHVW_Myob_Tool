@@ -1,3 +1,9 @@
+import ManagementInvoiceAction from "@/components/ManagementInvoiceAction";
+import { canSubmit, managementToken } from "@/lib/managementInvoice";
+import { ADMIN_COOKIE } from "@/lib/ahvwAdmin";
+import { preflightInvoice } from "@/lib/ahvwInvoiceDb";
+import { writesEnabled } from "@/lib/ahvwInvoicePolicy";
+import { reviewToken } from "@/lib/myobInvoice";
 import { cookies } from "next/headers";
 import { verifiedAdmin } from "@/lib/ahvwAdmin";
 import { managementPreviewJob, type HistoricalJob } from "@/lib/ahvwInvoiceDb";
@@ -9,7 +15,7 @@ import InvoicePreview from "@/components/InvoicePreview";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
-export const metadata = {title: "AHVW · Read-only invoice preview"};
+export const metadata = {title: "AHVW · Invoice review"};
 
 function Notice({message, login}: {message: string; login?: "admin" | "myob"}) {
   return <div role="status" className="m-5 space-y-4 rounded-xl border bg-white p-6">
@@ -56,21 +62,28 @@ async function originalInvoice(job: HistoricalJob, token: string) {
   </main>;
 }
 
-export default async function ManagementPreview({searchParams}: {searchParams: Promise<{job?: string}>}) {
+export default async function ManagementPreview({searchParams}: {searchParams: Promise<{job?: string; actions?: string}>}) {
   if (!(await verifiedAdmin())) return <Notice message="Your Invoice Tool administrator session is required." login="admin" />;
-  const id = (await searchParams).job;
+  const {job:id, actions} = await searchParams;
+  const allow = actions === "confirm" && writesEnabled(process.env.AHVW_MYOB_WRITE_ENABLED);
   if (!validJobId(id)) return <Notice message="Select a job in Management." />;
   try {
     const job = await managementPreviewJob(id);
     if (!job || job.id !== id) return <Notice message="Job unavailable. Refresh the job in Management." />;
-    if (!job.historical && job.billingReview?.attemptNumber) return <Notice message="An invoice submission is pending. Check its status in the Invoice Tool." />;
     if (job.historical && !job.invoiceId?.trim()) return <Notice message="This job is already invoiced. No original MYOB invoice number is linked." />;
     const token = (await cookies()).get("myob_access_token")?.value;
     if (!token) return <Notice message="Connect to MYOB to verify the customer, items and GST." login="myob" />;
     if (job.historical) return await originalInvoice(job, token);
+    if (job.billingReview?.attemptNumber) return allow
+      ? <ManagementInvoiceAction jobId={id} pending={job.billingReview.attemptNumber} />
+      : <Notice message="Invoice verification pending. Check its status in the Invoice Tool." />;
     const provisional = !job.dateOut;
     const prepared = await prepareInvoice(provisional ? {...job, dateOut: job.dateIn} : job, DEFAULT_COMMENT, invoiceClient(token));
     const {billing, lines, customerLines, ...summary} = prepared.review;
+    const admin = (await cookies()).get(ADMIN_COOKIE)?.value;
+    const expires = Date.now() + 10 * 60_000;
+    const eligible = allow && admin && canSubmit(job) &&
+      await preflightInvoice(id, job.status === "IN_PROGRESS").catch(() => false);
     return <main className="bg-white p-4 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-lg font-bold">{billing.customerName}</h1>
@@ -86,6 +99,12 @@ export default async function ManagementPreview({searchParams}: {searchParams: P
         customerLines: customerLines.map(({id, description, quantity, price, subtotal, fitting}) =>
           ({id, description, quantity, price, subtotal, fitting})),
       }} />
+      {eligible && admin ? <ManagementInvoiceAction jobId={id} approval={{
+        token:managementToken(admin, reviewToken(admin, job, prepared), expires),
+        expires, confirmStatus:job.status, invoiceComment:DEFAULT_COMMENT,
+        customer:billing.customerName, registration:billing.vehicleRegistration, total:summary.total,
+      }} /> : <p className="mt-4">Preview only. {provisional ? "Record Date Out before invoicing." :
+        !canSubmit(job) ? "This job is not eligible for invoicing." : "Invoice creation is unavailable in this view."}</p>}
     </main>;
   } catch (error) {
     const message = error instanceof Error ? error.message : "";

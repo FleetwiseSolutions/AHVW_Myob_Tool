@@ -1,3 +1,5 @@
+import { canSubmit, managementToken } from "@/lib/managementInvoice";
+import { managementPreviewJob } from "@/lib/ahvwInvoiceDb";
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { ADMIN_COOKIE, rejected, sameOrigin, verifiedAdmin } from "@/lib/ahvwAdmin";
@@ -20,7 +22,7 @@ export async function POST(request: Request) {
 
   let attempted: string | undefined;
   try {
-    const {jobId, token, invoiceComment, sendEmail, sendPdfEmail, recover} = await request.json();
+    const {jobId, token, invoiceComment, sendEmail, sendPdfEmail, recover, management, expires, confirmStatus} = await request.json();
     if (!validJobId(jobId)) return rejected(400, "Invalid Job identity");
     const jar = await cookies();
     const adminToken = jar.get(ADMIN_COOKIE)?.value;
@@ -48,11 +50,19 @@ export async function POST(request: Request) {
         typeof sendEmail !== "boolean" || typeof sendPdfEmail !== "boolean" || sendPdfEmail && !sendEmail) {
       return rejected(400, "Review the invoice preview before submitting");
     }
-    if (!await preflightInvoice(jobId)) return rejected(409, "Job is no longer eligible for invoicing");
-    const job = await getInvoiceJob(jobId);
-    if (!job) return rejected(409, "Job is no longer eligible for invoicing");
+    const workshop = management === true;
+    if (workshop && (sendEmail || sendPdfEmail || !Number.isSafeInteger(expires) || expires <= Date.now())) {
+      return rejected(409, "Refresh the invoice preview before confirming.");
+    }
+    const active = workshop && confirmStatus === "IN_PROGRESS";
+    if (!await preflightInvoice(jobId, active)) return rejected(409, "Job is no longer eligible for invoicing");
+    const snapshot = active ? await managementPreviewJob(jobId) : null;
+    const job = active ? (snapshot && !snapshot.historical ? snapshot : null) : await getInvoiceJob(jobId);
+    if (!job || (workshop && (job.status !== confirmStatus || !canSubmit(job))) || (!active && job.status === "IN_PROGRESS")) return rejected(409, "Job is no longer eligible for invoicing");
     const prepared = await prepareInvoice(job, invoiceComment, client);
-    if (!matchesToken(reviewToken(adminToken, job, prepared), token)) {
+    const review = reviewToken(adminToken, job, prepared);
+    if ((workshop && expires <= Date.now()) ||
+        !matchesToken(workshop ? managementToken(adminToken, review, expires) : review, token)) {
       return rejected(409, "Job billing or MYOB mappings changed. Open a fresh preview.");
     }
     const number = "A" + new Date().toISOString().slice(2, 19).replace(/[-T:]/g, "");
