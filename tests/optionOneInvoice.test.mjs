@@ -206,3 +206,24 @@ for (const optionOne of [true,false]) test("variable service rates and hours, op
   job.JobPart[3].sellPrice=0;
   assert.throws(row,/saved hourly rate/);
 });
+
+test("older completed YV28SH keeps saved welding quantity alongside explicit Service Hours",()=>{
+  const {job}=setup(false);
+  job.status="COMPLETED";
+  const source=[["Service Hours",0.5,100],["CHAIN.GAL.3mm",1,3.50],["100x75x2.5 Hinge",1,3.96],["Welding-Steel",0.25,125]];
+  job.JobPart=source.map(([id,quantity,sellPrice])=>({id,quantity,sellPrice,Part:{manufacturingPartNumber:id,invoiceDisplay:id,myobAccountUID:id}}));
+  job.billingReview.lines=Object.fromEntries(source.map(([id])=>[id,{approvedType:null,actualMinutes:0,invoiceHours:null,catalogueReviewed:true,catalogueType:id==="Welding-Steel"?"Other Repair":"Physical Part"}]));
+  const v=invoiceReview(job);
+  assert.deepEqual([v.subtotal,v.gst,v.total],[88.71,8.87,97.58]);
+  assert.deepEqual(v.legacyTimeLines,["Welding-Steel"]);
+  const welding=job.billingReview.lines["Welding-Steel"];
+  welding.actualMinutes=30;
+  assert.equal(invoiceReview(job).customerLines.at(-1).subtotal,62.5);
+  welding.invoiceHours=0;
+  assert.equal(invoiceReview(job).customerLines.length,3);
+  welding.actualMinutes=0;welding.invoiceHours=null;
+  job.status="IN_PROGRESS";
+  assert.throws(()=>invoiceReview(job),/Record time/);
+  job.status="COMPLETED";welding.approvedType="Other Repair";
+  assert.throws(()=>invoiceReview(job),/Record time/);
+});

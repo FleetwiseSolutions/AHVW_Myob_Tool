@@ -108,6 +108,7 @@ export function invoiceReview(job: Job) {
     }
     lines.push({...line, subtotal: rounded(line.price * line.quantity, 2)});
   }
+  const legacyTimeLines: string[] = [];
   for (const [index, part] of job.JobPart.entries()) {
     const original = billing.parts[index];
     const item = part.Part.myobAccountUID ?? "";
@@ -124,7 +125,12 @@ export function invoiceReview(job: Job) {
     // Its saved sell price freezes the catalogue rate at selection time.
     if (classification === "Other Repair") {
       const actualMinutes = timing?.actualMinutes ?? NaN;
-      const invoiceHours = rounded(timing?.invoiceHours ?? actualMinutes / 60, 4);
+      // Older completed jobs stored billed hours as quantity before time-based billing.
+      const useRecorded = !review.optionOne && timing?.approvedType == null &&
+        timing?.catalogueReviewed && timing.invoiceHours == null && actualMinutes === 0 &&
+        (job.status === "COMPLETED" || job.status === "CASH") && original.quantity > 0;
+      if (useRecorded) legacyTimeLines.push(original.name);
+      const invoiceHours = rounded(useRecorded ? original.quantity : (timing?.invoiceHours ?? actualMinutes / 60), 4);
       if (!validNonnegative(actualMinutes) || !validNonnegative(invoiceHours) ||
           (invoiceHours === 0 && timing?.invoiceHours !== 0)) {
         throw new Error("Record time or set an explicit invoice hours override for " + original.name + ".");
@@ -178,7 +184,7 @@ export function invoiceReview(job: Job) {
   const subtotal = rounded(customerLines.reduce((sum, line) => sum + line.subtotal, 0), 2);
   const gst = rounded(subtotal * 0.1, 2);
   return {
-    billing, lines, customerLines, subtotal, gst, total: rounded(subtotal + gst, 2),
+    billing, lines, customerLines, legacyTimeLines, subtotal, gst, total: rounded(subtotal + gst, 2),
     optionOne: review.optionOne, unallocatedMinutes: review.unallocatedMinutes,
     actualMinutes: lines.reduce((sum, line) => sum + (line.actualMinutes ?? 0), 0),
     standardTotal: lines.reduce((sum, line) => sum + (line.standardTotal ?? 0), 0),
