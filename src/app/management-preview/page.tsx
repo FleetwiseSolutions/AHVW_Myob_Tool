@@ -109,6 +109,7 @@ export default async function ManagementPreview({searchParams}: {searchParams: P
         <span className="rounded bg-green-50 px-3 py-1 text-sm text-green-800">MYOB customer, items, income accounts and GST verified</span>
       </div>
       <p className="mt-1 text-sm">{job.serviceString} · {job.status.replaceAll("_"," ")} · {summary.optionOne ? "Option 1" : "Existing invoice calculation"}</p>
+      {summary.legacyTimeLines.length>0 && <p className="mt-2 text-amber-800">Check saved hours for {summary.legacyTimeLines.join(", ")}. This older job uses the original quantity because no employee time or invoice override is recorded.</p>}
       {provisional && <p className="mt-2 text-amber-800">Provisional date from Date In. No Date Out recorded.</p>}
       <InvoicePreview preview={{
         ...summary, jobId: id, invoiceComment: DEFAULT_COMMENT, customer: billing.customerName,
@@ -129,7 +130,7 @@ export default async function ManagementPreview({searchParams}: {searchParams: P
   } catch (error) {
     const message = error instanceof Error ? error.message : "";
     if (message === "MYOB could not verify the invoice data.") return <Notice message="MYOB verification failed. Check the connection and refresh the preview." login="myob" />;
-    return <Notice message={/^(MYOB|The job|The MYOB|Review every|Check |Add invoice|Job billing|Select a mapped|This job|A mapped)/.test(message)
+    return <Notice message={/^(Record time or set|Review the saved hourly rate|MYOB|The job|The MYOB|Review every|Check |Add invoice|Job billing|Select a mapped|This job|A mapped)/.test(message)
       ? message : "Unable to verify this invoice. Refresh the preview and try again."} />;
   }
 }
