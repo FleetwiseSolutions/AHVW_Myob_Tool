@@ -120,6 +120,24 @@ export function invoiceReview(job: Job) {
       classification === "Other Repair" || classification === "Service Hours Summary"
       ? "service" as const : classification === "Physical Part" ? "parts" as const : undefined;
     const legacy = {id: part.id, description: original.description, quantity: original.quantity, price: original.price, item, income};
+    // A variable repair is a single hourly service, including on mixed jobs.
+    // Its saved sell price freezes the catalogue rate at selection time.
+    if (classification === "Other Repair") {
+      const actualMinutes = timing?.actualMinutes ?? NaN;
+      const invoiceHours = rounded(timing?.invoiceHours ?? actualMinutes / 60, 4);
+      if (!validNonnegative(actualMinutes) || !validNonnegative(invoiceHours) ||
+          (invoiceHours === 0 && timing?.invoiceHours !== 0)) {
+        throw new Error("Record time or set an explicit invoice hours override for " + original.name + ".");
+      }
+      if (!validNonnegative(original.price) || original.price <= 0) {
+        throw new Error("Review the saved hourly rate for " + original.name + ".");
+      }
+      const variable = {...legacy, type: classification, actualMinutes, standardTotal:0, standardPerUnit:0,
+        quantity:invoiceHours, invoiceHours, item:review.optionOne ? review.rateItem || "" : item};
+      if (invoiceHours === 0) lines.push({...variable, subtotal:0});
+      else append(variable);
+      continue;
+    }
     if (!review.optionOne) {
       append({...legacy, actualMinutes: timing?.actualMinutes, standardPerUnit: timing?.standardPerUnit,
         standardTotal: timing ? timing.standardPerUnit * part.quantity : undefined});
@@ -131,40 +149,31 @@ export function invoiceReview(job: Job) {
       throw new Error("Check the quantities, prices and timing for each Option 1 job line.");
     }
     const type = timing.approvedType;
-    if (type !== "Physical Part" && type !== "Fixed Charge Repair" && type !== "Other Repair") {
+    if (type !== "Physical Part" && type !== "Fixed Charge Repair") {
       throw new Error("Review every job line in Management before using Option 1. Service Hours Summary is reserved for Option 2.");
     }
     const actual = timing.actualMinutes / 60;
     const standardTotal = part.quantity * timing.standardPerUnit;
     const metrics = {actualMinutes: timing.actualMinutes, standardPerUnit: timing.standardPerUnit, standardTotal, type};
-    const invoiceHours = rounded(timing.invoiceHours ?? (type === "Other Repair" ? actual : Math.max(standardTotal, actual)), 4);
-    if (type !== "Other Repair") {
+    const invoiceHours = rounded(timing.invoiceHours ?? Math.max(standardTotal, actual), 4);
+    {
       const description = type === "Physical Part"
         ? [(part.Part.invoiceDisplay || original.name).trim(), [original.name,part.comments].filter(Boolean).join(" | ")].join("\n")
         : original.description;
       append({...legacy, ...metrics, description});
     }
-    if (type === "Physical Part" && invoiceHours > 0 || type === "Other Repair") {
+    if (type === "Physical Part" && invoiceHours > 0) {
       if (!validNonnegative(review.rate) || review.rate === 0 || !review.rateItem?.trim()) {
         throw new Error("Select a mapped hourly labour item and rate in Management.");
       }
-      if (type === "Other Repair" && invoiceHours === 0) {
-        lines.push({...legacy, ...metrics, quantity: 0, price: rounded(review.rate, 2), item: review.rateItem,
-          invoiceHours: 0, subtotal: 0});
-      } else {
-        append({
-          ...(type === "Other Repair" ? metrics : {}),
-          id: type === "Physical Part" ? part.id + ":fitting" : part.id,
-          description: type === "Physical Part" ? "Fitting labour - " + original.name : original.description,
-          quantity: invoiceHours, price: rounded(review.rate, 2), item: review.rateItem,
-          income: "service", fitting: type === "Physical Part", invoiceHours,
-        });
-      }
+      append({id:part.id + ":fitting",description:"Fitting labour - " + original.name,
+        quantity:invoiceHours,price:rounded(review.rate,2),item:review.rateItem,
+        income:"service",fitting:true,invoiceHours});
     } else if (type === "Physical Part") {
       lines[lines.length - 1].invoiceHours = 0;
     }
   }
-  const customerLines = lines.filter(line => !review.optionOne || line.type !== "Other Repair" || line.invoiceHours !== 0);
+  const customerLines = lines.filter(line => line.type !== "Other Repair" || line.invoiceHours !== 0);
   if (customerLines.length === 0) throw new Error("This job has no chargeable invoice lines.");
   const subtotal = rounded(customerLines.reduce((sum, line) => sum + line.subtotal, 0), 2);
   const gst = rounded(subtotal * 0.1, 2);
