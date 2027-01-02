@@ -12,8 +12,8 @@ function jobForMockup() {
     ["42AMB","Side direction LED light",1,18.50,"Physical Part",0.5,30],
     ["BSERVICE","B Service - trailer",1,320,"Fixed Charge Repair",3,135],
     ["HUB","Hub play endfloat service",1,35,"Fixed Charge Repair",0.25,15],
-    ["WIRING","Electrical wiring repair",1,0,"Other Repair",0,45],
-    ["ROOF","Repair roof support bar",1,0,"Other Repair",0,30],
+    ["WIRING","Electrical wiring repair",1,100,"Other Repair",0,45],
+    ["ROOF","Repair roof support bar",1,100,"Other Repair",0,30],
     ["SP0011FA","Trailer air spring",4,165,"Physical Part",1,240],
   ];
   const lines = Object.fromEntries(data.map(([id,,,,approvedType,standardPerUnit,actualMinutes]) =>
@@ -150,6 +150,7 @@ for (const option of [true,false]) {
 test("uses 1015 for explicit labour items, keeping prices and quantities",async()=>{
   for (const name of ["Service Hours","Service Hours Truck"]) {
     const {job,client}=setup(false);
+    job.billingReview.lines.WIRING.invoiceHours=job.billingReview.lines.ROOF.invoiceHours=0;
     const row=job.JobPart[0];
     row.Part.manufacturingPartNumber=name;
     row.Part.myobAccountUID=labourId;
@@ -162,6 +163,7 @@ test("uses 1015 for explicit labour items, keeping prices and quantities",async(
 });
 test("legacy requires approval or reviewed catalogue type and excludes waived charges",async()=>{
   const {job,client}=setup(false);
+    job.billingReview.lines.WIRING.invoiceHours=job.billingReview.lines.ROOF.invoiceHours=0;
   const timing=job.billingReview.lines.HUB;
   timing.approvedType=null;
   await assert.rejects(prepareInvoice(job,"",client),/Review every/);
@@ -179,4 +181,28 @@ test("YV97UW example and labour income guard",async()=>{
   assert.deepEqual([review.allocation.parts.amount,review.allocation.service.amount,review.subtotal,review.gst,review.total],[183,200,383,38.30,421.30]);
   job.billingReview.rateItem=partsId;
   await assert.rejects(prepareInvoice(job,"",client),/1015/);
+});
+
+for (const optionOne of [true,false]) test("variable service rates and hours, optionOne="+optionOne, async()=>{
+  const {job,client}=setup(optionOne);
+  const a=job.billingReview.lines.WIRING;
+  job.JobPart[3].sellPrice=150;
+  job.JobPart[3].quantity=7;
+  a.actualMinutes=90;
+  job.billingReview.rate=118;
+  const row=()=>invoiceReview(job).customerLines.find(x=>x.id==="WIRING");
+  assert.deepEqual([row().quantity,row().price,row().subtotal],[1.5,150,225]);
+  assert.equal(invoiceReview(job).customerLines.find(x=>x.id==="ROOF").subtotal,50);
+  a.invoiceHours=0.5;
+  assert.equal(row().subtotal,75);
+  assert.equal(row().actualMinutes,90);
+  assert.ok((await prepareInvoice(job,"",client)).payload.Lines.some(x=>x.ShipQuantity===0.5 && x.UnitPrice===150));
+  a.actualMinutes=0;
+  a.invoiceHours=null;
+  assert.throws(row,/Record time/);
+  a.invoiceHours=0;
+  assert.equal(row(),undefined);
+  a.invoiceHours=1;
+  job.JobPart[3].sellPrice=0;
+  assert.throws(row,/saved hourly rate/);
 });
